@@ -11,7 +11,7 @@ since that release are listed under "Unreleased", above it, until the
 next version takes them. Git tags start at 1.5.0: the earlier versions
 have none.
 
-## Unreleased
+## 1.6.0 - 2026-11-29
 
 ### Added
 
