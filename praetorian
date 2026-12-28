@@ -619,6 +619,7 @@ main() {
     say "${C_BOLD}praetorian ${PRAETORIAN_VERSION}${C_RESET} — $(date '+%Y-%m-%d %H:%M')"
     [[ "${DRY_RUN}" == true ]] && warn "Dry-run mode: no change will be applied."
     platform_notes
+    if [[ "${HAS_BREW}" == true ]]; then keep_external_formulae; fi
 
     if [[ "${MODE}" == migrate ]]; then
         migrate_batch
