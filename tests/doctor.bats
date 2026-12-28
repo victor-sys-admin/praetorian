@@ -221,6 +221,50 @@ fake_pkgutil() {
     [ "${output}" = "rc=0" ]
 }
 
+# --- keep_external_formulae ------------------------------------------------------
+
+# poetry_on_homebrew_python: a pipx environment on Homebrew's python@3.13,
+# and the log directory a session creates before anything else.
+poetry_on_homebrew_python() {
+    mkdir -p "${HOME}/praetorian/logs"
+    fake_exe "${BREW_PREFIX}/Cellar/python@3.13/3.13.5/bin/python3.13"
+    ln -s ../Cellar/python@3.13/3.13.5 "${BREW_PREFIX}/opt/python@3.13"
+    pipx_venv poetry "${BREW_PREFIX}/opt/python@3.13/bin/python3.13" 3.13.5
+}
+
+@test "keep_external_formulae: a Python pipx uses is listed after the value already set, with why" {
+    poetry_on_homebrew_python
+    # Installed, but nothing outside Homebrew uses it.
+    mkdir -p "${BREW_PREFIX}/Cellar/python@3.12/3.12.9"
+    export HOMEBREW_NO_CLEANUP_FORMULAE=wget
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    run in_praetorian 'keep_external_formulae; keep_external_formulae >/dev/null; echo "keep=${HOMEBREW_NO_CLEANUP_FORMULAE}"'
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"python@3.13 stays in Homebrew"*"pipx environment poetry"* ]] || false
+    [[ "${output}" == *"keep=wget,python@3.13" ]] || false
+}
+
+@test "keep_external_formulae: installed on request → never autoremoved, not listed" {
+    poetry_on_homebrew_python
+    export BREW_ON_REQUEST="python@3.13"
+    unset HOMEBREW_NO_CLEANUP_FORMULAE
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    run in_praetorian 'keep_external_formulae; echo "keep=${HOMEBREW_NO_CLEANUP_FORMULAE:-}"'
+    [ "${output}" = "keep=" ]
+}
+
+@test "keep_external_formulae: a brew.env that sets the variable without the formula → warning" {
+    poetry_on_homebrew_python
+    unset XDG_CONFIG_HOME
+    mkdir -p "${HOME}/.homebrew"
+    echo "HOMEBREW_NO_CLEANUP_FORMULAE=wget" >"${HOME}/.homebrew/brew.env"
+    run in_praetorian keep_external_formulae
+    [[ "${output}" == *"add python@3.13 to that line"* ]] || false
+    echo "HOMEBREW_NO_CLEANUP_FORMULAE=wget,python@3.13" >"${HOME}/.homebrew/brew.env"
+    run in_praetorian keep_external_formulae
+    [[ "${output}" != *"to that line"* ]] || false
+}
+
 # --- c. ownership ------------------------------------------------------------
 
 @test "doctor ownership: only what brew manages is checked (Cellar, opt, brew's links)" {
