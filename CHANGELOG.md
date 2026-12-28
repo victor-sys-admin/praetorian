@@ -11,6 +11,28 @@ since that release are listed under "Unreleased", above it, until the
 next version takes them. Git tags start at 1.5.0: the earlier versions
 have none.
 
+## Unreleased
+
+### Fixed
+
+- `--migrate` could remove a Homebrew Python or node that `pipx`
+  environments or `npm` global packages still used: `brew uninstall` also
+  removes the dependencies nothing else in Homebrew needs, and only the
+  migrated formula was checked. The same went for each `--prune` round
+  and for a maintenance session's upgrades, `brew autoremove` and `brew
+  cleanup`. Every session that changes Homebrew now looks for them first,
+  says which ones stay and why, and adds them to
+  `HOMEBREW_NO_CLEANUP_FORMULAE` for its own `brew` commands. `brew
+  cleanup` keeps the old versions of those formulae too. A `brew.env`
+  file that sets the variable without them gets a warning: brew reads it
+  last.
+- `--prune` offered the formulae needed to build installed ones (`cmake`,
+  `go`, `rust`…), which `brew leaves` lists. Homebrew keeps them, and
+  since 7.0.16 `brew uninstall` refuses the whole round for one of them,
+  so the real leftovers stayed. They are now left out, by Homebrew's own
+  rule (built from source, or no bottle for this Mac), and `--status` no
+  longer counts them as leftovers.
+
 ## 1.6.0 - 2026-11-29
 
 ### Added
