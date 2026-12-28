@@ -116,6 +116,83 @@ uninstalls() {
     [ "$(uninstalls)" = "uninstall --formula libfoo" ]
 }
 
+@test "prune: a build dependency of a formula built from source is kept, the real leftover removed" {
+    export BREW_LEAVES=$'user/tap/cmake\nlibfoo' BREW_ON_REQUEST=""
+    export BREW_INSTALLED_INFO="app:false:all:cmake user/tap/cmake:true:all: libfoo:true:all:"
+    printf 'y\n' >"${ANSWERS}"
+    run prune_interactive
+    [[ "${output}" == *"Kept: 1 formula(e) needed to build installed ones — user/tap/cmake"* ]] || false
+    [[ "${output}" == *"Nothing left to prune after 1 round(s)."* ]] || false
+    [ "$(uninstalls)" = "uninstall --formula libfoo" ]
+}
+
+@test "prune: a build dependency is offered once the formula it builds is gone" {
+    export BREW_LEAVES="app" BREW_LEAVES_NEXT="cmake" BREW_ON_REQUEST=""
+    export BREW_INSTALLED_INFO="app:false:all:cmake cmake:true:all:"
+    printf 'y\ny\n' >"${ANSWERS}"
+    run prune_interactive
+    [ "$(uninstalls)" = $'uninstall --formula app\nuninstall --formula cmake' ]
+}
+
+@test "prune: brew can't say what is needed to build the others → nothing removed" {
+    export BREW_LEAVES="libfoo" BREW_ON_REQUEST="" BREW_INSTALLED_INFO_RC=1
+    printf 'y\n' >"${ANSWERS}"
+    run prune_interactive
+    [[ "${output}" == *"can't tell what is needed to build the other formulae, nothing removed"* ]] || false
+    [ -z "$(uninstalls)" ]
+}
+
+# build_needed <arch> <BREW_INSTALLED_INFO>: what the parser keeps, on one line.
+build_needed() {
+    BREW_INSTALLED_INFO="$2" brew info --json=v2 --installed |
+        bash -c "source '${PRAETORIAN}'; brew_build_needed_parse $1" | sort -u | tr '\n' ' '
+}
+
+@test "unit: brew_build_needed_parse follows Homebrew's rule" {
+    # Poured from a bottle, and a bottle for this Mac: not needed.
+    [ -z "$(build_needed x86_64 "app:true:sonoma:cmake cmake:true:all:")" ]
+    [ -z "$(build_needed arm64 "app:true:arm64_tahoe:cmake cmake:true:all:")" ]
+    # Built from source.
+    [ "$(build_needed x86_64 "app:false:sonoma:cmake,go cmake:true:all:")" = "cmake go " ]
+    # No bottle for this Mac any more.
+    [ "$(build_needed x86_64 "app:true:arm64_tahoe:cmake")" = "cmake " ]
+    [ "$(build_needed x86_64 "app:true:x86_64_linux:cmake")" = "cmake " ]
+    [ "$(build_needed arm64 "app:true:none:cmake")" = "cmake " ]
+    # The build dependency itself was built from source.
+    [ "$(build_needed x86_64 "app:true:all:cmake cmake:false:all:")" = "cmake " ]
+}
+
+@test "unit: brew_build_needed_parse resolves an alias" {
+    run bash -c "source '${PRAETORIAN}'; brew_build_needed_parse x86_64" <<'EOF'
+{
+  "formulae": [
+    {
+      "name": "app",
+      "full_name": "app",
+      "aliases": [],
+      "bottle": {},
+      "build_dependencies": [
+        "pkg-config"
+      ],
+      "installed": []
+    },
+    {
+      "name": "pkgconf",
+      "full_name": "pkgconf",
+      "aliases": [
+        "pkg-config"
+      ],
+      "bottle": {},
+      "build_dependencies": [],
+      "installed": []
+    }
+  ],
+  "casks": []
+}
+EOF
+    [ "${output}" = "pkgconf" ]
+}
+
 @test "prune: a formula named in the shell startup files is kept" {
     echo "export PATH=\"${BREW_PREFIX}/opt/libpq/bin:\$PATH\"" >"${HOME}/.zshrc"
     export BREW_LEAVES="libpq" BREW_ON_REQUEST=""
