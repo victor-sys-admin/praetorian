@@ -423,6 +423,68 @@ brew_cleanup_formula() {
 }
 
 # ----------------------------------------------------------------------------
+# Build dependencies Homebrew keeps
+# ----------------------------------------------------------------------------
+# brew_build_needed: the formulae needed to build an installed one, short
+# names, one per line. Code 1 when brew info fails. brew leaves lists them
+# (it only counts runtime dependencies), but brew autoremove keeps them
+# and brew uninstall refuses them, with everything else on its command
+# line (Homebrew 7.0.16, installed_dependents.rb). Same rule as there, a
+# build dependency is kept when:
+#   - the formula that needs it was built from source;
+#   - or that formula has no bottle for this architecture (any more);
+#   - or the dependency itself was built from source.
+# Not seen: a bottle that only exists for a newer macOS, or that the
+# formula refuses to pour on this Mac.
+brew_build_needed() {
+    local out
+    out=$(brew info --json=v2 --installed 2>>"${LOG_FILE}") || return 1
+    brew_build_needed_parse "$(uname -m)" <<<"${out}" | sort -u
+}
+
+# Reads brew info --json=v2 with awk, like brew_homepages: only the keys
+# of a formula, at the indentation of the first "full_name". A dependency
+# can be named by an alias or an old name.
+brew_build_needed_parse() {
+    awk -v arch="$1" '
+        function short(s) { gsub(/^ *"|",? *$/, "", s); sub(/.*\//, "", s); return s }
+        /^ *"casks": \[/ { exit }
+        { match($0, /[^ ]/); ind = RSTART }
+        /^ *"full_name": "/ && (top == 0 || ind == top) {
+            top = ind; list = ""; bottle = 0
+            f = $0; sub(/^ *"full_name": /, "", f); f = short(f)
+            names[++n] = f; installed[f] = 1
+            next
+        }
+        ind == top {
+            bottle = ($1 == "\"bottle\":")
+            list = ($0 ~ /^ *"(aliases|oldnames|build_dependencies)": \[$/) ? $1 : ""
+            next
+        }
+        list == "\"build_dependencies\":" { deps[f] = deps[f] " " short($0) }
+        list == "\"aliases\":" || list == "\"oldnames\":" { real[short($0)] = f }
+        # The keys of "files" are the systems with a bottle: "all",
+        # arm64_tahoe, sonoma (Intel), x86_64_linux.
+        bottle && /": \{$/ {
+            tag = $1; gsub(/[":]/, "", tag)
+            if (tag == "stable" || tag == "files" || tag ~ /_linux$/) next
+            if (tag == "all" || (tag ~ /^arm64_/) == (arch == "arm64")) bottled[f] = 1
+        }
+        /^ *"poured_from_bottle": (false|null)/ { source[f] = 1 }
+        END {
+            for (i = 1; i <= n; i++) {
+                f = names[i]
+                count = split(deps[f], dep, " ")
+                for (j = 1; j <= count; j++) {
+                    d = dep[j]
+                    if (!(d in installed) && (d in real)) d = real[d]
+                    if ((f in source) || !(f in bottled) || (d in source)) print d
+                }
+            }
+        }'
+}
+
+# ----------------------------------------------------------------------------
 # Homebrew maintenance steps
 # ----------------------------------------------------------------------------
 maintenance_brew() {
