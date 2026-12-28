@@ -199,14 +199,26 @@ status_homebrew() {
 }
 
 # c. Leaves nobody asked for: dependencies left behind (what brew
-#    autoremove misses).
+#    autoremove misses), without those needed to build an installed
+#    formula (brew_build_needed): --prune doesn't offer them either.
 status_leftovers() {
     [[ "${HAS_BREW}" == true ]] || return 0
-    local left n
+    local left n needed total
     left=$(comm -23 <(sed '/^$/d' <<<"${ST_LEAVES}") <(sed '/^$/d' <<<"${ST_ON_REQUEST}") || true)
     n=$(count_lines "${left}")
     say ""
     say "${C_BOLD}Leftovers${C_RESET} ${C_DIM}(brew leaves not installed on request)${C_RESET}"
+    if ((n > 0)); then
+        if needed=$(brew_build_needed); then
+            total=${n}
+            left=$(filter_out "${left}" "${needed}")
+            n=$(count_lines "${left}")
+            ((n == total)) ||
+                info "$((total - n)) more needed to build installed formulae: Homebrew keeps them."
+        else
+            warn "brew info --installed failed (see the log): some of these may be needed to build other formulae."
+        fi
+    fi
     if ((n == 0)); then
         ok "None."
         return 0
