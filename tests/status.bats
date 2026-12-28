@@ -164,6 +164,15 @@ fake_log() {
     [[ "${output}" == *"praetorian --prune"* ]] || false
 }
 
+@test "--status: a formula needed to build an installed one isn't a leftover" {
+    export FAKE_BREW_ON_REQUEST="wget" FAKE_BREW_ALL="wget libfoo cmake" BREW_LEAVES=$'wget\nlibfoo\ncmake'
+    export BREW_INSTALLED_INFO="wget:false:all:cmake"
+    run "${PRAETORIAN}" --status
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"1 more needed to build installed formulae: Homebrew keeps them."* ]] || false
+    [[ "${output}" == *"! 1 formula(e) nothing needs and nobody asked for:"* ]] || false
+}
+
 @test "--status: counts of casks, formulae and ports" {
     with_status_port
     export FAKE_BREW_CASKS="firefox iterm2" FAKE_BREW_ON_REQUEST="wget" FAKE_BREW_ALL="wget libfoo libbar"
