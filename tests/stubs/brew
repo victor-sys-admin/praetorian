@@ -28,6 +28,12 @@
 #                         dependent "brew uninstall --formula" removed is gone
 #   BREW_HOMEPAGES        "f=url g=url": brew info --json=v2 <f>… (a name
 #                         without one: "No available formula", code 1)
+#   BREW_INSTALLED_INFO   brew info --json=v2 --installed, one word per
+#                         formula: "name:poured_from_bottle:bottle:deps",
+#                         e.g. "foo:false:sonoma:cmake,go" (bottle: a
+#                         system, all, or none; deps: build dependencies);
+#                         one removed by "brew uninstall --formula" is gone
+#                         (BREW_INSTALLED_INFO_RC: its exit code)
 #   BREW_LEAVES           brew leaves (minus what "brew uninstall --formula"
 #                         removed)
 #   BREW_LEAVES_NEXT      extra leaves once something was uninstalled
@@ -46,6 +52,8 @@
 #                         build log in ~/Library/Logs/Homebrew/<f>/
 #   BREW_ENV_LOG          file: each call appends the HOMEBREW_NO_GITHUB_API
 #                         it got ("unset" when absent)
+#   BREW_KEEP_LOG         file: each call appends its arguments and the
+#                         HOMEBREW_NO_CLEANUP_FORMULAE it got
 #   BREW_HANG_ON          subcommand ($1, e.g. update) that never ends:
 #                         the stub writes "<its PID> <its child's PID>" to
 #                         $BREW_CALLS.hang, then waits on a long sleep
@@ -58,6 +66,8 @@ set -u
 printf '%s\n' "$*" >>"${BREW_CALLS:?}"
 [[ -z "${BREW_ENV_LOG:-}" ]] ||
     printf 'HOMEBREW_NO_GITHUB_API=%s\n' "${HOMEBREW_NO_GITHUB_API-unset}" >>"${BREW_ENV_LOG}"
+[[ -z "${BREW_KEEP_LOG:-}" ]] ||
+    printf '%s [%s]\n' "$*" "${HOMEBREW_NO_CLEANUP_FORMULAE:-}" >>"${BREW_KEEP_LOG}"
 state="${BREW_CALLS}.state"
 
 say() { [[ -z "$1" ]] || printf '%s\n' "$1"; }
@@ -159,6 +169,29 @@ case "$1 ${2:-}" in
         done
         ;;
     "info --json=v2")
+        if [[ "${3:-}" == --installed ]]; then
+            printf '{\n  "formulae": [\n'
+            for entry in ${BREW_INSTALLED_INFO:-}; do
+                IFS=: read -r f poured bottle deps <<<"${entry}"
+                ! grep -qxF "${f}" "${state}.uninstalled" 2>/dev/null || continue
+                printf '    {\n      "name": "%s",\n      "full_name": "%s",\n' "${f##*/}" "${f}"
+                if [[ "${bottle}" == none ]]; then
+                    printf '      "bottle": {},\n'
+                else
+                    printf '      "bottle": {\n        "stable": {\n          "files": {\n            "%s": {\n              "cellar": ":any"\n            }\n          }\n        }\n      },\n' "${bottle}"
+                fi
+                if [[ -n "${deps}" ]]; then
+                    printf '      "build_dependencies": [\n'
+                    for dep in ${deps//,/ }; do printf '        "%s",\n' "${dep}"; done
+                    printf '      ],\n'
+                else
+                    printf '      "build_dependencies": [],\n'
+                fi
+                printf '      "installed": [\n        {\n          "poured_from_bottle": %s\n        }\n      ]\n    },\n' "${poured}"
+            done
+            printf '  ],\n  "casks": []\n}\n'
+            exit "${BREW_INSTALLED_INFO_RC:-0}"
+        fi
         printf '{\n  "formulae": [\n'
         for f in "${@:3}"; do
             url=""

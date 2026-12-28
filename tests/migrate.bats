@@ -560,6 +560,25 @@ with_brew_gh() {
     [ ! -e "${MIGRATED}" ]
 }
 
+@test "--migrate: the Python of a pipx environment is kept by the uninstall's autoremove" {
+    export BREW_PREFIX="${BATS_TEST_TMPDIR}/brew" BREW_KEEP_LOG="${BATS_TEST_TMPDIR}/keep"
+    unset PIPX_HOME HOMEBREW_NO_CLEANUP_FORMULAE
+    mkdir -p "${BREW_PREFIX}/opt" "${BREW_PREFIX}/Cellar/python@3.13/3.13.5/bin"
+    printf '#!/bin/sh\n' >"${BREW_PREFIX}/Cellar/python@3.13/3.13.5/bin/python3.13"
+    chmod +x "${BREW_PREFIX}/Cellar/python@3.13/3.13.5/bin/python3.13"
+    ln -s ../Cellar/python@3.13/3.13.5 "${BREW_PREFIX}/opt/python@3.13"
+    local v="${HOME}/.local/pipx/venvs/poetry"
+    mkdir -p "${v}/bin"
+    ln -s "${BREW_PREFIX}/opt/python@3.13/bin/python3.13" "${v}/bin/python3.13"
+    printf 'home = %s\nversion = 3.13.5\n' "${BREW_PREFIX}/opt/python@3.13/bin" >"${v}/pyvenv.cfg"
+    export BREW_LIST_FILES="/usr/local/Cellar/app/2.0/bin/app"
+    export PORT_AVAILABLE="app" PORT_FILES="app=bin/app"
+    run "${PRAETORIAN}" --migrate app
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"python@3.13 stays in Homebrew"* ]] || false
+    grep -qxF 'uninstall --formula app [python@3.13]' "${BREW_KEEP_LOG}"
+}
+
 # --- Several migrations in one session --------------------------------------------
 
 @test "batch: a formula others depend on waits for them, then goes" {

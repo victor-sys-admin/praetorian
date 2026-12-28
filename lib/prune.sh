@@ -14,6 +14,8 @@
 # A candidate is a formula no other formula nor installed cask needs
 # (brew leaves: a cask's "depends_on formula:" counts too) that you
 # didn't install yourself (not in brew list --installed-on-request), and
+# that isn't needed to build an installed formula (brew_build_needed,
+# lib/brew.sh: brew uninstall refuses the whole round for one of those),
 # that nothing outside Homebrew uses (formula_external_users, lib/
 # doctor.sh), runs as a service or is named in your shell startup files.
 # Removing one round frees the next: rounds until nothing is left, at
@@ -57,11 +59,13 @@ prune_kept() {
 }
 
 # Fills PRUNE_CANDIDATES. Sets PRUNE_FAILED (with a warning) when brew
-# can't say what you installed yourself: without that list, every leaf
-# would look removable. Always returns 0 (called outside any "||", so
-# set -e stays active inside).
+# can't say what you installed yourself, or what it needs to build the
+# others: without those lists, every leaf would look removable. Always
+# returns 0 (called outside any "||", so set -e stays active inside).
 prune_candidates() {
     local leaves on_request f short users refs prefix
+    local build_needed="" build_read=false
+    local -a build_kept=()
     PRUNE_CANDIDATES=""
     PRUNE_FAILED=false
     if ! leaves=$(brew leaves 2>>"${LOG_FILE}"); then
@@ -81,6 +85,23 @@ prune_candidates() {
         [[ -n "${f}" ]] || continue
         short=${f##*/}
         grep -qxF "${short}" <<<"${on_request}" && continue
+        # Read again each round: what the last one removed may have been
+        # the only formula that needed it.
+        if [[ "${build_read}" != true ]]; then
+            if ! build_needed=$(brew_build_needed); then
+                warn "brew info --installed failed (see the log): can't tell what is needed to build the other formulae, nothing removed."
+                PRUNE_FAILED=true
+                return 0
+            fi
+            build_read=true
+        fi
+        if grep -qxF "${short}" <<<"${build_needed}"; then
+            if [[ " ${PRUNE_KEPT_SHOWN} " != *" ${f} "* ]]; then
+                PRUNE_KEPT_SHOWN+=" ${f}"
+                build_kept+=("${f}")
+            fi
+            continue
+        fi
         users=$(formula_external_users "${f}")
         if [[ -n "${users}" ]]; then
             prune_kept "${f}" "used outside Homebrew: $(tr '\n' ';' <<<"${users}" | sed 's/;$//; s/;/; /g')"
@@ -98,6 +119,8 @@ prune_candidates() {
         fi
         PRUNE_CANDIDATES+="${PRUNE_CANDIDATES:+$'\n'}${f}"
     done <<<"${leaves}"
+    ((${#build_kept[@]} == 0)) ||
+        info "Kept: ${#build_kept[@]} formula(e) needed to build installed ones ${C_DIM}— ${build_kept[*]}${C_RESET}"
     return 0
 }
 

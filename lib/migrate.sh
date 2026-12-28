@@ -1509,7 +1509,7 @@ migrate_uninstall_formula() {
     printf '%s\t%s\t%s\n' "${f}" "${spec_ports}" "$(date +%s)" >>"${MIGRATED_FILE}"
     ok "${f} migrated to MacPorts (${spec_ports//,/ + })."
     info "Terminals already open: run \"hash -r\" (or open a new one) to use the MacPorts version."
-    info "${C_DIM}Homebrew dependencies no longer needed go away at the next brew autoremove (praetorian session).${C_RESET}"
+    info "${C_DIM}Homebrew removes the dependencies nothing else needs along with it, or at the next brew autoremove (praetorian session).${C_RESET}"
     port_path_check
     migrate_settings_reminder
 }

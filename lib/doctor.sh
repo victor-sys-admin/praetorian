@@ -12,7 +12,8 @@
 # MacPorts. Nothing here changes anything: no sudo, no brew or port
 # command that writes, the fixes are only printed.
 #
-# Also formula_external_users, used before a formula is uninstalled
+# Also keep_external_formulae, run before a session changes Homebrew, and
+# formula_external_users, used before a formula is uninstalled
 # (--migrate, --prune), and the search for settings that name a Homebrew
 # path (settings_scan, used by the migration report and --migrate too).
 #
@@ -1038,4 +1039,57 @@ formula_external_users() {
             ;;
     esac
     return 0
+}
+
+# keep_external_formulae: puts the Homebrew Python and node formulae that
+# a program outside Homebrew uses in HOMEBREW_NO_CLEANUP_FORMULAE, for
+# this session only. brew uninstall, upgrade, autoremove and cleanup all
+# remove the dependencies nothing needs any more, and Homebrew doesn't
+# know about pipx or npm: --migrate pipx took away the Python its
+# environments run on. Homebrew leaves a listed formula, and what it
+# depends on, alone (brew cleanup keeps its old versions too). One
+# installed on request is never autoremoved: not listed. Called before
+# anything changes in Homebrew; always returns 0.
+keep_external_formulae() {
+    local prefix keg f users on_request="" asked=false
+    prefix=$(doctor_brew_prefix)
+    [[ -n "${prefix}" ]] || return 0
+    for keg in "${prefix}"/Cellar/python@* "${prefix}/Cellar/node" "${prefix}"/Cellar/node@*; do
+        [[ -d "${keg}" ]] || continue
+        f=${keg##*/}
+        users=$(formula_external_users "${f}")
+        [[ -n "${users}" ]] || continue
+        # No answer: nothing known as installed on request, all kept.
+        if [[ "${asked}" != true ]]; then
+            on_request=$(brew list --formula --installed-on-request 2>>"${LOG_FILE}" | sed 's#.*/##' || true)
+            asked=true
+        fi
+        grep -qxF "${f}" <<<"${on_request}" && continue
+        # Short names, separated by commas without spaces.
+        if [[ ",${HOMEBREW_NO_CLEANUP_FORMULAE:-}," != *",${f},"* ]]; then
+            export HOMEBREW_NO_CLEANUP_FORMULAE="${HOMEBREW_NO_CLEANUP_FORMULAE:+${HOMEBREW_NO_CLEANUP_FORMULAE},}${f}"
+        fi
+        info "${f} stays in Homebrew even if no formula needs it any more ${C_DIM}— used outside Homebrew: $(tr '\n' ';' <<<"${users}" | sed 's/;$//; s/;/; /g')${C_RESET}"
+        keep_external_env_file "${prefix}" "${f}"
+    done
+    return 0
+}
+
+# keep_external_env_file <prefix> <formula>: warns when a brew.env file
+# sets HOMEBREW_NO_CLEANUP_FORMULAE without the formula: brew reads those
+# files after the environment, in this order, and the last one wins.
+keep_external_env_file() {
+    local file value="" from="" line
+    for file in /etc/homebrew/brew.env "$1/etc/homebrew/brew.env" \
+        "${XDG_CONFIG_HOME:+${XDG_CONFIG_HOME}/homebrew/brew.env}" "${HOME}/.homebrew/brew.env"; do
+        [[ -n "${file}" && -r "${file}" ]] || continue
+        # With XDG_CONFIG_HOME, brew doesn't read ~/.homebrew.
+        [[ -z "${XDG_CONFIG_HOME:-}" || "${file}" != "${HOME}/.homebrew/brew.env" ]] || continue
+        line=$(sed -n 's/^HOMEBREW_NO_CLEANUP_FORMULAE=/=/p' "${file}" | tail -n 1)
+        [[ -n "${line}" ]] || continue
+        value=${line#=}
+        from=${file}
+    done
+    [[ -n "${from}" && ",${value}," != *",$2,"* ]] || return 0
+    warn "${from} sets HOMEBREW_NO_CLEANUP_FORMULAE without $2, and brew reads it last: add $2 to that line, or brew may remove it."
 }
