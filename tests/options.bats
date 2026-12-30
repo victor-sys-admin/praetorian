@@ -367,7 +367,7 @@ EOF
     [[ "${output}" == *"── Unused apps (> 6 months)"* ]] || false
     [[ "${output}" == *"No app unused for more than 6 months."* ||
         "${output}" == *"app(s) not used for more than 6 months:"* ||
-        "${output}" == *"Folder /Applications not found, step skipped."* ]]
+        "${output}" == *"Folder /Applications not found, step skipped."* ]] || false
     [[ "${output}" != *"unexpected error"* ]] || false
 }
 
