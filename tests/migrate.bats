@@ -104,20 +104,15 @@ in_praetorian() {
         "unknown https://github.com/x/foo https://pypi.org/project/foo"
         "unknown not-a-url https://foo.org"
     )
-    local line want a b
+    local line want a b expected=""
     for line in "${pairs[@]}"; do
         read -r want a b <<<"${line}"
-        run in_praetorian "homepage_verdict '${a}' '${b}'"
-        [ "${output}" = "${want}" ] || {
-            echo "${a} vs ${b}: got ${output}, expected ${want}"
-            false
-        }
-        run in_praetorian "homepage_verdict '${b}' '${a}'"
-        [ "${output}" = "${want}" ] || {
-            echo "${b} vs ${a}: got ${output}, expected ${want}"
-            false
-        }
+        expected+="${want} ${a} ${b}"$'\n'"${want} ${b} ${a}"$'\n'
     done
+    # One praetorian for all of them: loading it for each pair took 13 s.
+    # shellcheck disable=SC2016  # expanded by the bash of in_praetorian
+    run in_praetorian 'while read -r _ a b; do echo "$(homepage_verdict "${a}" "${b}") ${a} ${b}"; done' <<<"${expected%$'\n'}"
+    diff <(printf '%s' "${expected}") <(printf '%s\n' "${output}")
     run in_praetorian "homepage_verdict '' https://x.org"
     [ "${output}" = "unknown" ]
 }
@@ -593,6 +588,16 @@ with_brew_gh() {
     [[ "${output}" == *"libfoo: migrated"* ]] || false
     [[ "${output}" == *"2 migrated, 0 blocked, 0 skipped."* ]] || false
     [[ "${output}" != *"BLOCKED"* ]] || false
+}
+
+@test "batch: three formulae in a chain, asked for in the wrong order → each waits for the next" {
+    export BREW_LIST_FILES=$'/usr/local/Cellar/base/1/bin/base\n/usr/local/Cellar/mid/1/bin/mid\n/usr/local/Cellar/top/1/bin/top'
+    export PORT_AVAILABLE="base mid top" PORT_FILES="base=bin/base mid=bin/mid top=bin/top"
+    export BREW_USES_MAP="base:mid,top mid:top"
+    run "${PRAETORIAN}" --migrate base --migrate mid --migrate top
+    [ "${status}" -eq 0 ]
+    [ "$(grep '^uninstall' "${BREW_CALLS}" | tr '\n' ' ')" = "uninstall --formula top uninstall --formula mid uninstall --formula base " ]
+    [[ "${output}" == *"3 migrated, 0 blocked, 0 skipped."* ]] || false
 }
 
 @test "batch: a blocked formula doesn't stop the others, code 2, one line each" {
