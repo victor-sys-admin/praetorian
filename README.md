@@ -217,12 +217,50 @@ On an Intel Mac, every Homebrew upgrade compiles: running praetorian at night ma
 ```sh
 ~/praetorian/praetorian-schedule install                          # every day at 03:30
 ~/praetorian/praetorian-schedule install --at 23:15 --weekday sun # once a week instead
+~/praetorian/praetorian-schedule install --network-wait 60        # wait 1 minute for the network, not 5
 ~/praetorian/praetorian-schedule install --dry-run                # show the job, install nothing
 ~/praetorian/praetorian-schedule status                           # schedule, last run, what to fix
 ~/praetorian/praetorian-schedule uninstall                        # remove it (logs and quarantine kept)
 ```
 
 The job runs `praetorian --unattended --ac-power-only`: casks that need sudo and the whole MacPorts part are deferred to your next session from a terminal (no password is stored, see [Security](#security-how-sudo-is-handled)); on battery it stops before doing anything; the notification sums up the night in the Notification Center. `install` again replaces the job (new time, or after moving the repository). The default time, 03:30, is after the 02:00–03:00 window where daylight saving time changes in Europe and North America.
+
+**What a scheduled run does.** The checks come first, in this order; the first one that fails stops the run with nothing upgraded:
+
+```
+launchd, at the scheduled time (or at wake-up, if the Mac was asleep)
+   │
+   ▼
+praetorian --unattended --ac-power-only
+   │   restarts itself under caffeinate: no idle sleep until the end
+   │   sudo never asks: what needs a password is deferred
+   ▼
+Checks ── one fails ─► blocked: nothing upgraded, exit 1, notification
+   1. Homebrew or MacPorts found
+   2. Xcode ready            (skipped without a full Xcode)
+   3. on AC power
+   4. github.com answers     (waits up to 5 min, or --network-wait, for the Wi-Fi)
+   5. 10 GB free
+   6. no other session       (takes the lock)
+   │
+   ▼
+Homebrew ── update, formulae, casks, autoremove, cleanup
+   │        a formula that fails to build: quarantined, on to the next one
+   │        a cask that needs sudo: deferred
+   ▼
+MacPorts ── outdated ports counted, the rest deferred   (skipped if absent)
+   │
+   ▼
+brew doctor ─► unused apps ─► log rotation ─► summary in the session log
+   │
+   ▼
+Notification ── exit 0: done, with what was deferred, if anything
+                exit 2: at least one failure or block, see the log
+```
+
+A blocked run isn't retried: the next one is at the next scheduled time. What was deferred waits for you to run `praetorian` from a terminal. The maintenance steps are the same as in a session you start yourself: see [What a session does](#what-a-session-does) for the details, and [When praetorian blocks](#when-praetorian-blocks) for each block.
+
+**Waiting for the network.** `--network-wait SECONDS` (0 to 3600) sets how long a run waits for `github.com` before it's blocked; without it, praetorian's default of 5 minutes applies, and `0` checks once. Too short, a run started at wake-up can be blocked before the Wi-Fi is back. `install` replaces the whole job: give `--network-wait`, `--at` and `--weekday` again each time, or they go back to their defaults.
 
 **Mac asleep, Mac off.** A Mac asleep at that time runs the job as soon as it wakes up (several missed nights count as one run): if you close the lid at night, the session starts when you open it in the morning, at a lower priority (`Nice 10`) so the Mac stays usable. A Mac that is shut down doesn't run it. To have the Mac wake up (or power on) just before, which needs admin rights and that `praetorian-schedule` doesn't do for you:
 
@@ -240,7 +278,7 @@ sudo pmset repeat cancel                            # undo
 |---|---|---|
 | `ProgramArguments` | the real path of `praetorian` (links resolved), `--unattended`, `--ac-power-only` | No shell in between: nothing is parsed or expanded |
 | `StartCalendarInterval` | `Hour`, `Minute` (`Weekday` with `--weekday`) | Missed runs happen at wake-up, unlike cron |
-| `EnvironmentVariables` | `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `PRAETORIAN_HOME` | macOS's own `/bin/bash` 3.2 and tools; praetorian finds `brew` at its standard locations |
+| `EnvironmentVariables` | `PATH=/usr/bin:/bin:/usr/sbin:/sbin`, `PRAETORIAN_HOME` (`PRAETORIAN_NETWORK_WAIT` with `--network-wait`) | macOS's own `/bin/bash` 3.2 and tools; praetorian finds `brew` at its standard locations |
 | `ProcessType`, `Nice` | `Standard`, `10` | Full speed on an idle Mac, gives way when you use it. `Background` would throttle CPU, disk and network even on an idle Mac, and builds would take far longer |
 | `LimitLoadToSessionType` | `Aqua` | Only in your graphical session, where the notification can be shown |
 | `RunAtLoad` | `false` | Logging in doesn't start a session |
@@ -623,7 +661,7 @@ On exit, praetorian removes `.lock/` only if it still holds its own PID. A maint
 | `PRAETORIAN_HOME` | State directory: logs, quarantine, lock, `.toolchain`, `migrated.tsv` (default `~/praetorian`). Must be an absolute path without a newline, to a directory of yours that isn't writable by everyone (or one praetorian can create), otherwise praetorian stops with exit code 1 before writing anything. Set it in the environment that starts praetorian (shell profile, `launchd` job). |
 | `PRAETORIAN_NOTIFY_AFTER` | From a terminal, the notification is sent only when the session took at least this many seconds (default `300`; `0` = always). Digits only: anything else is ignored (default used). Unattended sessions always notify; `--notify` / `--no-notify` override it. |
 | `HOMEBREW_DEVELOPER` | When set, praetorian leaves Homebrew on its development branch instead of switching back to stable ([decision 13](#13-stay-on-homebrews-stable-channel)). |
-| `PRAETORIAN_NETWORK_WAIT` | Unattended only: how many seconds to wait for `github.com` to answer before blocking (default `300`; `0` = check once). Digits only: anything else gives a warning and the default. From a terminal there is no wait. |
+| `PRAETORIAN_NETWORK_WAIT` | Unattended only: how many seconds to wait for `github.com` to answer before blocking (default `300`; `0` = check once). Digits only: anything else gives a warning and the default. From a terminal there is no wait. For the scheduled job: `praetorian-schedule install --network-wait`. |
 | `HOMEBREW_NO_CLEANUP_FORMULAE` | Homebrew's own variable: formulae it never autoremoves or cleans up. praetorian adds to it, for its session, the Python and node that programs outside Homebrew use ([decision 26](#26-prune-what-brew-autoremove-misses)). A `brew.env` file that sets it takes precedence: praetorian warns when a formula is missing there. |
 | `PIPX_HOME` | pipx's own variable, honoured by `--doctor`, `--sbom`, `--prune` and `--migrate` to find pipx environments (otherwise `~/.local/pipx`, then `~/Library/Application Support/pipx`). |
 | `CONTAINER_ENGINE` | `ci/check` only: `docker` or `podman`. Without it, the first one whose daemon answers. |

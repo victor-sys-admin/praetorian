@@ -42,7 +42,7 @@ setup() {
 @test "schedule: --help prints the usage" {
     run "${SCHEDULE}" --help
     [ "${status}" -eq 0 ]
-    [[ "${output}" == *"install [--at HH:MM] [--weekday DAY] [--dry-run]"* ]] || false
+    [[ "${output}" == *"install [--at HH:MM] [--weekday DAY] [--network-wait SECONDS] [--dry-run]"* ]] || false
     [[ "${output}" == *"uninstall"* ]] || false
     [[ "${output}" == *"status"* ]] || false
 }
