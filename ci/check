@@ -9,6 +9,7 @@
 # tools, same versions, same results.
 #
 # Usage: ci/check [lint|format|secrets|workflows|tests ...]  (default: all)
+#        ci/check docs         only the documentation and CI tests (part of "tests")
 #        ci/check fix-format   reformats the scripts with shfmt
 #
 # Engine: docker or podman (detected), can be forced with CONTAINER_ENGINE.
@@ -133,9 +134,19 @@ run_workflows() {
 # run as root, and only loads lib/ files owned by the user (or root).
 # --jobs 4: GNU parallel is in the bats image, and GitHub's Linux runners
 # have 4 CPUs for public repositories.
+run_bats() {
+    box "${IMG_BATS}" --user "$(id -u):$(id -g)" -e HOME=/tmp -- \
+        --print-output-on-failure --jobs 4 "$@"
+}
+
 run_tests() {
-    check "Tests (bats)" true box "${IMG_BATS}" --user "$(id -u):$(id -g)" -e HOME=/tmp -- \
-        --print-output-on-failure --jobs 4 tests/
+    check "Tests (bats)" true run_bats tests/
+}
+
+# The quick ones, run on every change in GitHub Actions, even when no
+# code changed.
+run_docs() {
+    check "Documentation and CI tests (bats)" true run_bats tests/doc.bats tests/ci.bats
 }
 
 fix_format() {
@@ -151,7 +162,7 @@ main() {
     local t
     for t in "${targets[@]}"; do
         case "${t}" in
-            lint | format | secrets | workflows | tests) "run_${t}" ;;
+            lint | format | secrets | workflows | tests | docs) "run_${t}" ;;
             fix-format)
                 fix_format
                 return
