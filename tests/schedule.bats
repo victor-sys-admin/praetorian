@@ -60,7 +60,7 @@ no_leftovers() {
 @test "schedule: --help prints the usage" {
     run "${SCHEDULE}" --help
     [ "${status}" -eq 0 ]
-    [[ "${output}" == *"install [--at HH:MM] [--weekday DAY] [--dry-run]"* ]] || false
+    [[ "${output}" == *"install [--at HH:MM] [--weekday DAY] [--network-wait SECONDS] [--dry-run]"* ]] || false
     [[ "${output}" == *"uninstall"* ]] || false
     [[ "${output}" == *"status"* ]] || false
 }
@@ -106,6 +106,22 @@ no_leftovers() {
     run "${SCHEDULE}" install --weekday 8
     [ "${status}" -eq 1 ]
     [ ! -e "${PLIST}" ]
+}
+
+@test "schedule: invalid --network-wait → code 1, nothing written, never evaluated" {
+    local wait
+    # shellcheck disable=SC2016 # literal on purpose: it must not be run
+    for wait in "" -1 1.5 60s 3601 99999999999999999999 'a[$(touch "${BATS_TEST_TMPDIR}/pwned")]'; do
+        run "${SCHEDULE}" install --network-wait "${wait}"
+        [ "${status}" -eq 1 ]
+        [[ "${output}" == *"is not a whole number of seconds between 0 and 3600"* ]] || false
+    done
+    run "${SCHEDULE}" install --network-wait
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"--network-wait expects a number of seconds"* ]] || false
+    [ ! -e "${BATS_TEST_TMPDIR}/pwned" ]
+    [ ! -e "${PLIST}" ]
+    [ ! -s "${LAUNCHCTL_CALLS}" ]
 }
 
 @test "schedule: refuses root" {
@@ -185,6 +201,25 @@ no_leftovers() {
     [[ "${output}" == *"every Wednesday at 09:08"* ]] || false
     [ "$(plist_after Weekday)" = "<integer>3</integer>" ]
     [ "$(plist_after Minute)" = "<integer>8</integer>" ]
+}
+
+@test "schedule: --network-wait → passed to the job, shown by install and status" {
+    run "${SCHEDULE}" install --network-wait 060
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"Network wait: up to 60 s"* ]] || false
+    [ "$(plist_after PRAETORIAN_NETWORK_WAIT)" = "<string>60</string>" ]
+    plutil -lint "${PLIST}"
+    run "${SCHEDULE}" status
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"Network wait: up to 60 s"* ]] || false
+    run "${SCHEDULE}" install --network-wait 0
+    [ "$(plist_after PRAETORIAN_NETWORK_WAIT)" = "<string>0</string>" ]
+    [[ "${output}" == *"Network wait: none (checked once)"* ]] || false
+    # Installed again without it: back to praetorian's default.
+    run "${SCHEDULE}" install
+    [[ "${output}" == *"Network wait: up to 300 s (default)"* ]] || false
+    run grep -c PRAETORIAN_NETWORK_WAIT "${PLIST}"
+    [ "${output}" -eq 0 ]
 }
 
 @test "schedule: install again → old job booted out first, one plist, no leftovers" {
