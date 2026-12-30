@@ -25,7 +25,8 @@
 #     writable by group or others, or nothing is installed;
 #   - no extra privacy permission (Full Disk Access) is asked for.
 #
-# Usage: praetorian-schedule install [--at HH:MM] [--weekday DAY] [--dry-run]
+# Usage: praetorian-schedule install [--at HH:MM] [--weekday DAY]
+#                                    [--network-wait SECONDS] [--dry-run]
 #        praetorian-schedule uninstall
 #        praetorian-schedule status
 #        praetorian-schedule --help
@@ -37,6 +38,10 @@ set -euo pipefail
 
 readonly LABEL=io.github.victor-sys-admin.praetorian
 readonly DEFAULT_AT=03:30
+# praetorian's own default (PRAETORIAN_NETWORK_WAIT), only shown here:
+# without --network-wait, the job doesn't set it.
+readonly DEFAULT_NETWORK_WAIT=300
+readonly MAX_NETWORK_WAIT=3600
 # Started in the plist's environment: /bin/bash 3.2 through
 # "#!/usr/bin/env bash", and macOS's own tools. praetorian finds brew at
 # its standard locations by itself.
@@ -44,7 +49,7 @@ readonly JOB_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 usage() {
     cat <<EOF
-Usage: $0 install [--at HH:MM] [--weekday DAY] [--dry-run]
+Usage: $0 install [--at HH:MM] [--weekday DAY] [--network-wait SECONDS] [--dry-run]
        $0 uninstall
        $0 status
 
@@ -54,6 +59,9 @@ without any password.
   install     installs (or replaces) the job; every day at ${DEFAULT_AT} by default
     --at HH:MM      start time, 24-hour clock (e.g. 23:15)
     --weekday DAY   once a week: mon … sun, or 0 … 7 (0 and 7 are Sunday)
+    --network-wait SECONDS
+                    how long a run waits for the network before giving up,
+                    0 … ${MAX_NETWORK_WAIT} (default: ${DEFAULT_NETWORK_WAIT}; 0 = check once)
     --dry-run       prints the job without installing anything
   uninstall   stops and removes the job
   status      shows the job, its last run and what to fix
@@ -130,6 +138,7 @@ xml_unescape() {
 COMMAND=""
 AT=${DEFAULT_AT}
 WEEKDAY=""
+NETWORK_WAIT="" # seconds; empty: praetorian's default
 DRY_RUN=false
 
 parse_weekday() {
@@ -174,6 +183,15 @@ parse_args() {
                 [[ $# -gt 1 ]] || fail "--weekday expects a day, e.g. --weekday sun"
                 WEEKDAY=$(parse_weekday "$(tr '[:upper:]' '[:lower:]' <<<"$2")") ||
                     fail "--weekday: unknown day \"$2\" (mon … sun, or 0 … 7)."
+                shift
+                ;;
+            "install --network-wait")
+                [[ $# -gt 1 ]] || fail "--network-wait expects a number of seconds, e.g. --network-wait 60"
+                # At most 4 digits before any arithmetic, read as decimal.
+                if [[ ! "$2" =~ ^[0-9]{1,4}$ ]] || ((10#$2 > MAX_NETWORK_WAIT)); then
+                    fail "--network-wait: \"$2\" is not a whole number of seconds between 0 and ${MAX_NETWORK_WAIT}."
+                fi
+                NETWORK_WAIT=$((10#$2))
                 shift
                 ;;
             "install --dry-run") DRY_RUN=true ;;
@@ -266,11 +284,12 @@ job_disabled() {
 #   - stdout to /dev/null: everything is in praetorian's session log;
 #     stderr kept for what happens before that log exists.
 render_plist() {
-    local bin home errlog weekday=""
+    local bin home errlog weekday="" network_wait=""
     bin=$(xml_escape "${PRAETORIAN_BIN}")
     home=$(xml_escape "${STATE_HOME}")
     errlog=$(xml_escape "${STATE_HOME}/logs/launchd.stderr.log")
     [[ -z "${WEEKDAY}" ]] || weekday=$'\n'"        <key>Weekday</key>"$'\n'"        <integer>${WEEKDAY}</integer>"
+    [[ -z "${NETWORK_WAIT}" ]] || network_wait=$'\n'"        <key>PRAETORIAN_NETWORK_WAIT</key>"$'\n'"        <string>${NETWORK_WAIT}</string>"
     cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -290,7 +309,7 @@ render_plist() {
         <key>PATH</key>
         <string>${JOB_PATH}</string>
         <key>PRAETORIAN_HOME</key>
-        <string>${home}</string>
+        <string>${home}</string>${network_wait}
     </dict>
     <key>StartCalendarInterval</key>
     <dict>
@@ -323,6 +342,15 @@ describe_schedule() {
     else
         printf 'every day at %02d:%02d\n' "${HOUR}" "${MINUTE}"
     fi
+}
+
+# describe_network_wait <seconds, or empty for the default>
+describe_network_wait() {
+    case "$1" in
+        "") echo "up to ${DEFAULT_NETWORK_WAIT} s (default)" ;;
+        0) echo "none (checked once)" ;;
+        *) echo "up to $1 s" ;;
+    esac
 }
 
 # --- Commands -------------------------------------------------------------------
@@ -393,6 +421,7 @@ install_job() {
 
     say "Installed: praetorian runs $(describe_schedule) (or when the Mac wakes up, if it was asleep)."
     say "  Command     : ${PRAETORIAN_BIN} --unattended --ac-power-only"
+    say "  Network wait: $(describe_network_wait "${NETWORK_WAIT}")"
     say "  Job         : ${plist}"
     say "  Session logs: ${STATE_HOME}/logs/"
     say "  At the end  : a macOS notification sums up the run (none showing up? see"
@@ -469,6 +498,7 @@ status_job() {
     else
         say "Schedule    : unreadable (plist edited by hand?)"
     fi
+    say "Network wait: $(describe_network_wait "$(plist_value "${plist}" PRAETORIAN_NETWORK_WAIT)")"
     say "Job         : ${plist}"
     say "Command     : ${bin:-unreadable}"
     if [[ -z "${bin}" || ! -x "${bin}" ]]; then
