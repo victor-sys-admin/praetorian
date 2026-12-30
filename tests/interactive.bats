@@ -168,3 +168,35 @@ feed_line() {
     [[ "${output}" == *"- Error: foo: something broke"* ]] || false
     grep -q $'\033\\[' "${raw}"
 }
+
+@test "interactive: the progress line of a running step, then erased; none before its first output, with --quiet, during casks or without a terminal" {
+    # The step waits until the line had time to be drawn (polled every
+    # 0.05 s at first).
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    local script='source "$1"; mkdir -p "${LOG_DIR}"; exec 3</dev/null; eval "$2"
+        # The pseudo-terminal of in_pty has no size: 0 columns, nothing fits.
+        [[ ! -t 1 ]] || stty rows 24 cols 80 </dev/tty
+        slow() { [[ "$1" == silent ]] || echo "==> doing it"; sleep 0.4; }
+        run_step "a step" slow "${3:-}"'
+    local raw="${BATS_TEST_TMPDIR}/pty_out" erase=$'\r\033[K' drawn
+    run in_pty bash -c "${script}" _ "${PRAETORIAN}" "" </dev/null
+    [[ "${output}" == *"  00:0"?" a step — ==> doing it"* ]] || false
+    drawn=$(cat "${raw}")
+    # After the last one drawn: colors, then erased before the result.
+    [[ "${drawn##*"doing it"}" == *"${erase}"*"a step"* ]] || false
+    # Nothing written yet: sudo may be waiting for a password on that line.
+    run in_pty bash -c "${script}" _ "${PRAETORIAN}" "" silent </dev/null
+    [[ "${output}" == *"a step"* ]] || false
+    [[ "${output}" != *"00:0"* ]] || false
+    run in_pty bash -c "${script}" _ "${PRAETORIAN}" "QUIET=true" </dev/null
+    [[ "$(cat "${raw}")" != *"doing it"* ]] || false
+    [[ "$(cat "${raw}")" != *"${erase}"* ]] || false
+    run in_pty bash -c "${script}" _ "${PRAETORIAN}" "SHOW_PROGRESS=false" </dev/null
+    [[ "${output}" == *"a step"* ]] || false
+    [[ "$(cat "${raw}")" != *"doing it"* ]] || false
+    [[ "$(cat "${raw}")" != *"${erase}"* ]] || false
+    run bash -c "${script}" _ "${PRAETORIAN}" ""
+    [[ "${output}" == *"a step"* ]] || false
+    [[ "${output}" != *"doing it"* ]] || false
+    [[ "${output}" != *"${erase}"* ]] || false
+}
