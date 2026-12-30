@@ -116,6 +116,9 @@ case "$1 ${2:-}" in
         if [[ -n "${BREW_BUILD_LOG:-}" ]]; then
             mkdir -p "${HOME}/Library/Logs/Homebrew/${!#}"
             echo "make: fake build log" >"${HOME}/Library/Logs/Homebrew/${!#}/01.make.log"
+            # Later than the session's start, as after a real build: the
+            # find of the Linux container compares whole seconds.
+            touch -t 203701010000 "${HOME}/Library/Logs/Homebrew/${!#}"{/01.make.log,}
         fi
         exit "${rc}"
         ;;
