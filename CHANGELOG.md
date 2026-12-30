@@ -13,6 +13,12 @@ have none.
 
 ## Unreleased
 
+### Added
+
+- `praetorian-schedule install --network-wait SECONDS`: how long the
+  scheduled job waits for the network before it's blocked (0 to 3600,
+  default still 300). `status` shows it.
+
 ### Fixed
 
 - `--migrate` could remove a Homebrew Python or node that `pipx`
