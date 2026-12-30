@@ -890,6 +890,15 @@ report_answering() {
     grep -qx 'https://foo.example.com/' "${CURL_HOMEPAGE_URLS}"
 }
 
+@test "--migration-report --allow-project-site-requests: a moved homepage with no binary → noted, with the notes' legend" {
+    homepages_moved_setup
+    export CURL_PACKAGES=""
+    run "${PRAETORIAN}" --allow-project-site-requests --migration-report
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"- foo (homepage moved: "*"[no binary for this Mac: foo]"* ]] || false
+    [[ "${output}" == *"The [ ] notes will block the migration"* ]] || false
+}
+
 @test "--migration-report without a terminal nor --allow-project-site-requests → no question, no request, the option suggested" {
     homepages_moved_setup
     run "${PRAETORIAN}" --migration-report
@@ -973,6 +982,21 @@ report_answering() {
     grep -qx 'https://foo.example.com/' "${CURL_HOMEPAGE_URLS}"
 }
 
+@test "--migrate on a terminal: the question says what is asked; \"n\" → blocked, no request" {
+    export BREW_LIST_FILES="/usr/local/Cellar/foo/1.0/bin/foo"
+    export PORT_AVAILABLE="foo" PORT_FILES="foo=bin/foo"
+    export BREW_HOMEPAGES="foo=https://foo.example.com/" PORT_INFO="foo=1.0_0,https://foo.dev/,MIT"
+    export CURL_REDIRECTS="https://foo.example.com/=https://foo.dev/"
+    export CURL_HOMEPAGE_URLS="${BATS_TEST_TMPDIR}/homepage_urls"
+    : >"${CURL_HOMEPAGE_URLS}"
+    printf 'n\n' >"${BATS_TEST_TMPDIR}/answers"
+    run bash -c "source '${PRAETORIAN}'; parse_args --migrate foo; check_prerequisites; UNATTENDED=false
+        exec 3<'${BATS_TEST_TMPDIR}/answers'; migrate_batch"
+    [[ "${output}" == *"ask both project sites (one request each, following up to 5 redirects,"* ]] || false
+    [[ "${output}" == *"BLOCKED: foo may not be the same software as foo"* ]] || false
+    [ ! -s "${CURL_HOMEPAGE_URLS}" ]
+}
+
 @test "--migrate-all --allow-project-site-requests: a homepage that only forwards to the other → not taken, no request" {
     export BREW_LEAVES=$'wget\nfoo'
     export BREW_LIST_FILES=$'/usr/local/Cellar/wget/1.25/bin/wget\n/usr/local/Cellar/foo/1.0/bin/foo'
@@ -1005,6 +1029,17 @@ report_answering() {
     grep -q docbook-xsl-nons "${CURL_URLS}"
     run grep -q "/docbook-xsl/" "${CURL_URLS}"
     [ "${status}" -eq 1 ]
+}
+
+@test "--migration-report: obsolete port whose replacement has no binary → noted, with the notes' legend" {
+    export BREW_LEAVES=docbook-xsl
+    export PORT_AVAILABLE="docbook-xsl docbook-xsl-nons" PORT_REPLACED_BY="docbook-xsl=docbook-xsl-nons"
+    export BREW_HOMEPAGES="docbook-xsl=https://docbook.org/" PORT_INFO="docbook-xsl=1.79.2_4,http://docbook.org/,MIT"
+    export CURL_PACKAGES=""
+    run "${PRAETORIAN}" --migration-report
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"docbook-xsl → docbook-xsl-nons"*"[no binary for this Mac: docbook-xsl-nons]"* ]] || false
+    [[ "${output}" == *"The [ ] notes will block the migration"* ]] || false
 }
 
 @test "--migration-report: packages.macports.org unreachable → binaries not checked, no note" {

@@ -345,6 +345,14 @@ EOF
     [ ! -s "${BREW_CALLS}" ]
 }
 
+@test "PRAETORIAN_MIN_FREE_GB not a whole number: 10 GB used, 9 GB free blocks" {
+    with_fake_df 9437184
+    PRAETORIAN_MIN_FREE_GB=lots run "${PRAETORIAN}"
+    [ "${status}" -eq 1 ]
+    [[ "${output}" == *"default 10 GB used"* ]] || false
+    [[ "${output}" == *"BLOCKED: not enough disk space (9 GB free, minimum 10 GB)"* ]] || false
+}
+
 @test "default minimum 10 GB: 10 GB free runs, with the 20 GB warning" {
     with_fake_df 10485760
     run "${PRAETORIAN}"
