@@ -9,8 +9,12 @@
 # installed. The fakes of tests/stubs replace brew, port, sudo,
 # osascript, launchctl and pmset, as in the container; HOME is a temp directory.
 #
+# The tests of a file run in parallel, one file after the other: bats then
+# only needs shlock, which macOS ships, not GNU parallel.
+#
 # Usage: ci/macos-tests [bats options] [tests/<file>.bats …]
-#        ci/macos-tests --jobs 6   (parallel run: needs GNU parallel)
+#        ci/macos-tests --jobs 1   (one test at a time; default: two per
+#                                   processor, 12 at most)
 #
 set -euo pipefail
 
@@ -43,17 +47,9 @@ if [[ "$(git -C "${WORK}/bats" rev-parse HEAD)" != "${BATS_COMMIT}" ]]; then
     exit 1
 fi
 
-# GNU parallel, for bats --jobs: found in your PATH before it's reset, and
-# only that command is added, last, so nothing else of the PATH comes back.
-parallel_bin=$(command -v parallel || true)
 # /bin first: "#!/usr/bin/env bash" then finds /bin/bash 3.2, not a newer
 # bash from Homebrew; BSD tools rather than GNU ones.
 export PATH=/bin:/usr/bin:/usr/sbin:/sbin
-if [[ -n "${parallel_bin}" ]]; then
-    mkdir -p "${WORK}/bin"
-    ln -s "${parallel_bin}" "${WORK}/bin/parallel"
-    PATH="${PATH}:${WORK}/bin"
-fi
 # The tests set up their own HOME and prefixes: a value from your shell
 # (PRAETORIAN_HOME pointing at your real state, for one) must not leak in.
 unset PRAETORIAN_HOME PRAETORIAN_PORT_PREFIX PRAETORIAN_SUDO_LOCAL PRAETORIAN_MIN_FREE_GB PRAETORIAN_CAFFEINATED PRAETORIAN_NOTIFY_AFTER PRAETORIAN_NETWORK_WAIT PRAETORIAN_DOCTOR_ROOT
@@ -67,5 +63,19 @@ for arg in "$@"; do
         break
     fi
 done
+# Two tests per processor: they wait (for a step, a fake) more than they
+# compute. --jobs on the command line wins.
+jobs=$(($(sysctl -n hw.ncpu) * 2))
+((jobs <= 12)) || jobs=12
+prev=""
+for arg in "$@"; do
+    case "${prev}" in -j | --jobs) jobs=${arg} ;; esac
+    prev=${arg}
+done
+parallel=()
+if [[ "${jobs}" != 1 ]]; then
+    parallel=(--jobs "${jobs}" --no-parallelize-across-files)
+fi
 echo "bash: $(bash --version | head -n 1)"
-/bin/bash "${WORK}/bats/bin/bats" --print-output-on-failure "$@" ${targets[@]+"${targets[@]}"}
+echo "jobs: ${jobs}"
+/bin/bash "${WORK}/bats/bin/bats" --print-output-on-failure ${parallel[@]+"${parallel[@]}"} "$@" ${targets[@]+"${targets[@]}"}
