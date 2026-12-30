@@ -177,7 +177,7 @@ The disk needs at least 10 GB free (20 GB recommended); below that, praetorian s
 | actionlint 1.7.12, zizmor 1.31.0 | GitHub workflows (blocking) |
 | bats 1.14.0 | Tests, with the fakes from `tests/stubs/`, 4 at a time (blocking) |
 
-The same tests also run **on macOS under `/bin/bash` 3.2** with `ci/macos-tests`: it fetches bats-core 1.14.0 by commit into a temp directory (needs `git`, nothing is installed), puts `/bin` first in the `PATH`, unsets the `PRAETORIAN_*` variables of your shell, and uses the macOS tools. GitHub Actions runs `ci/check` (Linux) and `ci/macos-tests` (`macos-latest`) on pull requests and on `main`; a push to a branch without a pull request runs nothing.
+The same tests also run **on macOS under `/bin/bash` 3.2** with `ci/macos-tests`: it fetches bats-core 1.14.0 by commit into a temp directory (needs `git`, nothing is installed), puts `/bin` first in the `PATH`, unsets the `PRAETORIAN_*` variables of your shell, and uses the macOS tools. The tests of a file run in parallel, two per processor (12 at most; `--jobs N` changes it), without GNU parallel. GitHub Actions runs `ci/check` (Linux) and `ci/macos-tests` (`macos-latest`) on pull requests and on `main`; a push to a branch without a pull request runs nothing. The `quality-gate` job, the one a merge requires, passes only when every job succeeded or had nothing to check: a macOS job GitHub found no runner for counts as a failure, run it again from the Actions page.
 
 ## Options
 
@@ -752,7 +752,7 @@ brew runs in the background (see the next point), and `SIGINT`/`SIGTERM`/`SIGHUP
 
 ### 9. Live log and progress line
 
-Each brew or port command runs in the background and writes to a temp file. Every 2 seconds (every 0.5 s during the first second, so a step that ends at once doesn't wait) the new output is appended to the session log, and a single terminal line is redrawn with the elapsed time and the latest action (`==>` for Homebrew, `--->` for MacPorts):
+Each brew or port command runs in the background and writes to a temp file. Every 2 seconds (every 0.05 s for the first half second, then every 0.5 s for a second, so a step that ends at once doesn't wait) the new output is appended to the session log, and a single terminal line is redrawn with the elapsed time and the latest action (`==>` for Homebrew, `--->` for MacPorts):
 
 ```
   12:34 Upgrading formula gstreamer — ==> meson compile …
@@ -936,10 +936,11 @@ All checks run through `ci/check`, locally and in GitHub Actions, with the same 
 ```sh
 ci/check                 # everything
 ci/check lint tests      # ShellCheck + bats only
+ci/check docs            # tests/doc.bats and tests/ci.bats only, a few seconds
 ci/check fix-format      # apply shfmt's formatting, when the Formatting check fails
 ```
 
-The bats tests (`tests/*.bats`, one file per area: main scenarios, options, interactive mode under a pseudo-terminal, robustness, MacPorts maintenance, `--migrate` and `--migration-report` (`migrate.bats`), `--doctor`, `--prune`, `--status`, `--sbom`, the Xcode check, notifications and `--ac-power-only`, `praetorian-sudo-setup`, `praetorian-schedule`) run praetorian for real on Linux (`ci/check`) and macOS (`ci/macos-tests`), with fakes in `tests/stubs/` in front of the `PATH`. Every `tests/*.bats` file is picked up by both runners. Each test gets its own temporary `HOME`, so `~/praetorian` there is a scratch directory:
+The bats tests (`tests/*.bats`, one file per area: main scenarios, options, interactive mode under a pseudo-terminal, robustness, MacPorts maintenance, `--migrate` and `--migration-report` (`migrate.bats`), `--doctor`, `--prune`, `--status`, `--sbom`, the Xcode check, notifications and `--ac-power-only`, `praetorian-sudo-setup`, `praetorian-schedule`, the documentation, functions called on their own (`units.bats`: list limits, boundaries, refusals), and the CI itself (`ci.bats`: what `quality-gate` lets through, and the rules the test files follow)) run praetorian for real on Linux (`ci/check`) and macOS (`ci/macos-tests`), with fakes in `tests/stubs/` in front of the `PATH`. Every `tests/*.bats` file is picked up by both runners. Each test gets its own temporary `HOME`, so `~/praetorian` there is a scratch directory:
 
 | Fake | Records calls in | Driven by |
 |---|---|---|
@@ -979,7 +980,7 @@ Some tests are skipped depending on the platform, with the reason printed by bat
 - Never run Homebrew developer commands (`brew cat`, `brew linkage`, anything in `dev-cmd/`), not even while debugging: they silently switch Homebrew to its development branch ([decision 13](#13-stay-on-homebrews-stable-channel)).
 - No apostrophe inside `"${var:-default}"`: bash 3.2 and 5 parse it as an opening quote.
 - A function whose failure must stop the session isn't called on the left of `||` or `&&`, or in an `if`: `set -e` is off inside it there. `migrate` and its steps return 0 and report their outcome through `BLOCKERS` for that reason; `summary`, whose return code is the session's, is called with `set -e` suspended explicitly around that one call.
-- In every test, write `[[ … ]] || false`: under macOS's bash 3.2 (`ci/macos-tests`), a failing `[[ ]]` that isn't the test's last command doesn't fail the test, so the assertion checks nothing there, even when bash 5 in the Linux container catches it.
+- In every test, write `[[ … ]] || false`: under macOS's bash 3.2 (`ci/macos-tests`), a failing `[[ ]]` that isn't the test's last command doesn't fail the test, so the assertion checks nothing there, even when bash 5 in the Linux container catches it. `tests/ci.bats` refuses an assertion without it, and a bare `! command`, which only fails a test when it comes last.
 - Counters are incremented with `x=$((x + 1))`, not `x+=1` (which appends text unless the variable was declared `-i`, and ShellCheck can't see that across files).
 - ShellCheck checks every file on its own too. A global set in one file and used in another needs a one-line `# shellcheck disable=SC2034` (or `SC2153`) with the reason, on that line only.
 
