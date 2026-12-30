@@ -207,3 +207,20 @@ EOF
     [ "${status}" -eq 0 ]
     [ "$(find "${here}" -name 'old_*.txt' | wc -l | tr -d ' ')" -eq 40 ]
 }
+
+@test "run_step: polled every 0.05 s at first (a step that ends at once isn't waited for), then 0.5 s, then 2 s" {
+    # sleep is replaced by a function that notes its argument: the step
+    # ends once 14 of them are noted, whatever the speed of the machine.
+    # /bin/sleep, not "command sleep": in the background, bash 3.2 would
+    # replace the step's process by it, and the step would end there.
+    export PAUSES="${BATS_TEST_TMPDIR}/pauses"
+    : >"${PAUSES}"
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    run bash -c 'source "$1"; mkdir -p "${LOG_DIR}"; exec 3</dev/null
+        sleep() { echo "$1" >>"${PAUSES}"; /bin/sleep 0.01; }
+        noted() { until (($(wc -l <"${PAUSES}") >= 14)); do /bin/sleep 0.01; done; }
+        run_step "a step" noted; echo "ok=${STEP_OK}"' _ "${PRAETORIAN}"
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"ok=1"* ]] || false
+    [ "$(head -n 14 "${PAUSES}" | uniq -c | awk '{ print $1 "x" $2 }' | paste -s -d ' ' -)" = "10x0.05 2x0.5 2x2" ]
+}
