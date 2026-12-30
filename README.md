@@ -224,6 +224,41 @@ On an Intel Mac, every Homebrew upgrade compiles: running praetorian at night ma
 
 The job runs `praetorian --unattended --ac-power-only`: casks that need sudo and the whole MacPorts part are deferred to your next session from a terminal (no password is stored, see [Security](#security-how-sudo-is-handled)); on battery it stops before doing anything; the notification sums up the night in the Notification Center. `install` again replaces the job (new time, or after moving the repository). The default time, 03:30, is after the 02:00–03:00 window where daylight saving time changes in Europe and North America.
 
+**What a scheduled run does.** The checks come first, in this order; the first one that fails stops the run with nothing upgraded:
+
+```
+launchd, at the scheduled time (or at wake-up, if the Mac was asleep)
+   │
+   ▼
+praetorian --unattended --ac-power-only
+   │   restarts itself under caffeinate: no idle sleep until the end
+   │   sudo never asks: what needs a password is deferred
+   ▼
+Checks ── one fails ─► blocked: nothing upgraded, exit 1, notification
+   1. Homebrew or MacPorts found
+   2. Xcode ready            (skipped without a full Xcode)
+   3. on AC power
+   4. github.com answers     (waits up to 5 min, for the Wi-Fi to come back)
+   5. 10 GB free
+   6. no other session       (takes the lock)
+   │
+   ▼
+Homebrew ── update, formulae, casks, autoremove, cleanup
+   │        a formula that fails to build: quarantined, on to the next one
+   │        a cask that needs sudo: deferred
+   ▼
+MacPorts ── outdated ports counted, the rest deferred   (skipped if absent)
+   │
+   ▼
+brew doctor ─► unused apps ─► log rotation ─► summary in the session log
+   │
+   ▼
+Notification ── exit 0: done, with what was deferred, if anything
+                exit 2: at least one failure or block, see the log
+```
+
+A blocked run isn't retried: the next one is at the next scheduled time. What was deferred waits for you to run `praetorian` from a terminal. The maintenance steps are the same as in a session you start yourself: see [What a session does](#what-a-session-does) for the details, and [When praetorian blocks](#when-praetorian-blocks) for each block.
+
 **Mac asleep, Mac off.** A Mac asleep at that time runs the job as soon as it wakes up (several missed nights count as one run): if you close the lid at night, the session starts when you open it in the morning, at a lower priority (`Nice 10`) so the Mac stays usable. A Mac that is shut down doesn't run it. To have the Mac wake up (or power on) just before, which needs admin rights and that `praetorian-schedule` doesn't do for you:
 
 ```sh
