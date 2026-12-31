@@ -3,7 +3,8 @@ name: quality
 # Quality and security checks for praetorian.
 # Jobs run in parallel and are conditioned on modified files:
 #   - docs & secrets always run (fast checks, documentation consistency and secrets);
-#   - code linting, Linux Bats tests, and macOS tests run only when code has changed;
+#   - code linting, Linux Bats tests, and macOS tests run only when code has changed
+#     (this file counts: it decides how they run);
 #   - workflow validation runs when .github/workflows files change;
 #   - quality-gate aggregates results for branch protection rules.
 on:
@@ -60,7 +61,7 @@ jobs:
               [ -z "$f" ] && continue
               case "$f" in
                 praetorian*|lib/*|ci/*|tests/*) code=true ;;
-                .github/workflows/*) workflows=true ;;
+                .github/workflows/*) code=true workflows=true ;;
               esac
             done <<< "$changed"
           fi
@@ -79,19 +80,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Secrets check (gitleaks)
-        run: ./ci/check secrets
-      - name: Documentation and version tests (tests/doc.bats)
-        run: |
-          if command -v bats >/dev/null 2>&1; then
-            bats --print-output-on-failure tests/doc.bats
-          else
-            # Fallback when bats is not pre-installed
-            version=$(sed -nE 's/^readonly PRAETORIAN_VERSION="([^"]*)"$/\1/p' praetorian)
-            readme=$(sed -n '/^## Latest release/,/^## /p' README.md | sed -nE 's/^### ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n 1)
-            changelog=$(sed -nE 's/^## ([0-9]+\.[0-9]+\.[0-9]+) .*/\1/p' CHANGELOG.md | head -n 1)
-            [ -n "${version}" ] && [ "${readme}" = "${version}" ] && [ "${changelog}" = "${version}" ]
-          fi
+      - name: Secrets (gitleaks), documentation and CI tests (tests/doc.bats, tests/ci.bats)
+        run: ./ci/check secrets docs
 
   # Code linting & formatting: ShellCheck and shfmt.
   lint:
@@ -153,8 +143,10 @@ jobs:
           persist-credentials: false
       - run: ci/macos-tests
 
-  # Aggregator job for branch protection rules.
-  # Passes if all required jobs succeed or are legitimately skipped.
+  # Aggregator job for branch protection rules. Passes only if every job
+  # succeeded, or was skipped because detect-changes said it had nothing to
+  # check. Anything else fails: a job GitHub found no runner for never ran
+  # its tests (run it again from the Actions page).
   quality-gate:
     name: quality-gate
     needs: [changes, docs, lint, workflows, tests-linux, macos-bash32]
@@ -165,6 +157,8 @@ jobs:
     steps:
       - name: Evaluate check results
         env:
+          CODE: ${{ needs.changes.outputs.code }}
+          WORKFLOWS: ${{ needs.changes.outputs.workflows }}
           CHANGES_RES: ${{ needs.changes.result }}
           DOCS_RES: ${{ needs.docs.result }}
           LINT_RES: ${{ needs.lint.result }}
@@ -172,10 +166,20 @@ jobs:
           TESTS_LINUX_RES: ${{ needs.tests-linux.result }}
           TESTS_MACOS_RES: ${{ needs.macos-bash32.result }}
         run: |
-          for res in "$CHANGES_RES" "$DOCS_RES" "$LINT_RES" "$WORKFLOWS_RES" "$TESTS_LINUX_RES" "$TESTS_MACOS_RES"; do
-            if [[ "$res" == "failure" || "$res" == "cancelled" ]]; then
-              echo "Error: at least one required check failed or was cancelled." >&2
-              exit 1
+          failed=false
+          # expect <job> <result> <true: must have run | false: may be skipped>
+          expect() {
+            if [ "$2" = success ] || { [ "$2" = skipped ] && [ "$3" = false ]; }; then
+              echo "ok: $1 ($2)"
+            else
+              echo "Error: $1: ${2:-no result}, it had to succeed." >&2
+              failed=true
             fi
-          done
-          echo "All checks passed or were skipped legitimately."
+          }
+          expect detect-changes "$CHANGES_RES" true
+          expect docs "$DOCS_RES" true
+          expect lint "$LINT_RES" "$CODE"
+          expect tests-linux "$TESTS_LINUX_RES" "$CODE"
+          expect macos-bash32 "$TESTS_MACOS_RES" "$CODE"
+          expect workflows "$WORKFLOWS_RES" "$WORKFLOWS"
+          [ "$failed" = false ]

@@ -282,7 +282,8 @@ poetry_on_homebrew_python() {
     [[ "${output}" != *"firebase"* ]] || false
     [[ "${output}" != *"vendor_sdk"* ]] || false
     [[ "${output}" != *"podman"* ]] || false
-    [[ "${output}" == *"problems=3"* ]] # Cellar, opt, bin/wget
+    # Cellar, opt, bin/wget
+    [[ "${output}" == *"problems=3"* ]] || false
 }
 
 @test "doctor ownership: a link you can't read (brew cleanup stops on it) → sudo chmod -h, whatever its target" {

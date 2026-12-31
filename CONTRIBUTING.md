@@ -28,13 +28,15 @@ ships, and nothing to install. Please keep it that way.
    ci/macos-tests
    ```
 
-   With GNU parallel installed, `ci/macos-tests --jobs 6` runs the
-   tests in parallel.
+   The tests run in parallel, two per processor; `ci/macos-tests --jobs 1`
+   runs them one at a time.
 
 3. Add or update tests in `tests/*.bats` for any behavior change. The
    fakes in `tests/stubs/` replace `brew`, `port`, `sudo` and friends:
    the tests never run the real ones. A new `.bats` file is picked up by
-   both runners automatically.
+   both runners automatically. Check that a new test fails when the
+   condition it covers is broken (negate it, move a limit by one): a test
+   that passes either way protects nothing.
 
 4. Add a line to the "Unreleased" section at the top of
    [CHANGELOG.md](CHANGELOG.md) (create it above the latest version when
@@ -45,8 +47,10 @@ ships, and nothing to install. Please keep it that way.
    must match (a test checks all three).
 
 GitHub Actions runs `ci/check` and `ci/macos-tests` on every pull request
-(each push to its branch) and on `main` once merged. A branch without a
-pull request isn't checked by CI: run both locally before opening one.
+(each push to its branch) and on `main` once merged. A merge needs the
+`quality-gate` job, which fails when a job that had tests to run didn't
+run them. A branch without a pull request isn't checked by CI: run both
+locally before opening one.
 
 ## Commit messages
 

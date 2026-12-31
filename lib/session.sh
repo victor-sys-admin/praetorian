@@ -150,9 +150,10 @@ run_step() {
     "$@" <&3 >"${STEP_TMP}" 2>&1 &
     STEP_PID=$!
     while kill -0 "${STEP_PID}" 2>/dev/null; do
-        # Every 0.5 s during the first second, then every 2 s: a step that
-        # ends at once (port select, brew link…) doesn't wait 2 s for it.
-        if ((polls < 2)); then sleep 0.5; else sleep 2; fi
+        # Every 0.05 s for half a second, every 0.5 s for a second, then
+        # every 2 s: a step that ends at once (port select, brew link…)
+        # isn't waited for, a long build is hardly polled.
+        if ((polls < 10)); then sleep 0.05; elif ((polls < 12)); then sleep 0.5; else sleep 2; fi
         polls=$((polls + 1))
         size=$(wc -c <"${STEP_TMP}" | tr -d ' ')
         if ((size > offset)); then

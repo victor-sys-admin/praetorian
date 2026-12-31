@@ -19,6 +19,11 @@ have none.
   scheduled job waits for the network before it's blocked (0 to 3600,
   default still 300). `status` shows it.
 
+### Changed
+
+- A `brew` or `port` command that ends at once is noticed after 0.05 s
+  instead of 0.5 s: a session with many short steps is quicker.
+
 ### Fixed
 
 - `--migrate` could remove a Homebrew Python or node that `pipx`
