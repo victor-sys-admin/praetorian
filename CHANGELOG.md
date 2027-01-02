@@ -11,6 +11,23 @@ since that release are listed under "Unreleased", above it, until the
 next version takes them. Git tags start at 1.5.0: the earlier versions
 have none.
 
+## 1.7.1 - 2027-01-02
+
+### Fixed
+
+- `--migrate`, `--prune` and a maintenance session could remove a library
+  that a program outside Homebrew loads: a Ruby built by a version manager
+  no longer started once `gmp` was gone. Only pipx environments and `npm`
+  global packages were looked for, and `--migrate` said "No program
+  outside Homebrew uses" the formula without having looked at anything
+  else. praetorian now looks, once per session, for the programs that load
+  a Homebrew library in `~/.local`, `~/bin`, `/usr/local/bin`,
+  `/usr/local/sbin`, pipx's environments and the default folders of
+  version managers and language tools (rbenv, rvm, pyenv, nvm, asdf,
+  mise, cargo…). `--migrate` blocks and names the program, `--prune` and
+  maintenance sessions keep the formula. A program installed anywhere
+  else isn't seen (#74).
+
 ## 1.7.0 - 2026-12-31
 
 ### Added
