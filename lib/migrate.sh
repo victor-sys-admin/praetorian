@@ -549,14 +549,113 @@ binary_platform() {
 # ----------------------------------------------------------------------------
 # Shell startup files and services
 # ----------------------------------------------------------------------------
-# Lines of the shell startup files that point into the formula (e.g.
+# The startup files that exist, then the files they source (see
+# shell_rc_scan), as absolute paths.
+declare -a SHELL_RC_PATHS=()
+SHELL_RC_READ=false       # listed already (once per run)
+readonly SHELL_RC_MAX=100 # files at most, startup files included
+
+# The files a shell file sources, one absolute path per line: "source" or
+# "." where a command can start, and a path that can be known without
+# running anything: absolute, or from ~, $HOME or ${HOME}, quoted or not.
+# Any other variable, a command, a pattern or a relative path is left out.
+# The file is only read as text.
+shell_sourced_files() {
+    awk '
+        # The path the text starts with, "" when it is not a plain one.
+        function plain(s,    out, q, c, rest) {
+            out = q = ""
+            if (substr(s, 1, 2) == "~/") { out = ENVIRON["HOME"]; s = substr(s, 2) }
+            while (s != "") {
+                c = substr(s, 1, 1)
+                rest = substr(s, 2)
+                if (q == "\047") {
+                    if (c == q) q = ""; else out = out c
+                } else if (c == "\\") {
+                    out = out substr(rest, 1, 1)
+                    rest = substr(rest, 2)
+                } else if (c == "\"") {
+                    q = (q == "") ? c : ""
+                } else if (c == "$") {
+                    if (out != "" || !match(s, /^[$](HOME|[{]HOME[}])["\/]/)) return ""
+                    out = ENVIRON["HOME"]
+                    rest = substr(s, RLENGTH)
+                } else if (c == "`") {
+                    return ""
+                } else if (q != "") {
+                    out = out c
+                } else if (c == "\047") {
+                    q = c
+                } else if (c ~ /[[:space:];&|)}]/) {
+                    break
+                } else if (c ~ /[*?<(]/ || c == "[" || c == "{") {
+                    return ""
+                } else {
+                    out = out c
+                }
+                s = rest
+            }
+            return (q == "" && out ~ /^\//) ? out : ""
+        }
+        /^[[:space:]]*#/ { next }
+        {
+            s = $0
+            while (match(s, /(^|[;&|({]|(^|[[:space:];])(then|do|else|and|or)[[:space:]])[[:space:]]*(builtin[[:space:]]+)?(source|\\?[.])[[:space:]]+/)) {
+                s = substr(s, RSTART + RLENGTH)
+                if ((p = plain(s)) != "") print p
+            }
+        }' "$1" 2>/dev/null || true
+}
+
+# Fills SHELL_RC_PATHS, once per run (again in each $( ) when the main
+# shell didn't call it first). Each file is listed once, so files that
+# source each other don't loop. A file of a Homebrew formula is left out:
+# it goes away with the formula, and isn't yours to edit.
+shell_rc_scan() {
+    [[ "${SHELL_RC_READ}" != true ]] || return 0
+    SHELL_RC_READ=true
+    SHELL_RC_PATHS=()
+    local rc f i seen=$'\n'
+    for rc in "${SHELL_RC_FILES[@]}"; do
+        [[ -f "${HOME}/${rc}" ]] || continue
+        SHELL_RC_PATHS+=("${HOME}/${rc}")
+        seen+="${HOME}/${rc}"$'\n'
+    done
+    for ((i = 0; i < ${#SHELL_RC_PATHS[@]}; i++)); do
+        while IFS= read -r f; do
+            [[ "${seen}" != *$'\n'"${f}"$'\n'* ]] || continue
+            seen+="${f}"$'\n'
+            [[ -f "${f}" && -r "${f}" ]] || continue
+            case "$(cd -P -- "${f%/*}/" 2>/dev/null && pwd)/ $(readlink "${f}" 2>/dev/null)" in
+                */Cellar/*) continue ;;
+            esac
+            if ((${#SHELL_RC_PATHS[@]} >= SHELL_RC_MAX)); then
+                log_detail "Shell files: more than ${SHELL_RC_MAX}, the others aren't read (${f}…)"
+                return 0
+            fi
+            SHELL_RC_PATHS+=("${f}")
+        done < <(shell_sourced_files "${SHELL_RC_PATHS[i]}")
+    done
+    return 0
+}
+
+# A path as printed: ~/… in the home directory.
+home_tilde() {
+    case "$1" in
+        "${HOME}"/*) printf '~%s' "${1#"${HOME}"}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# Lines of the shell startup files, and of the files they source, that
+# point into the formula (e.g.
 # export PATH=/usr/local/opt/mysql-client/bin:$PATH): they would point to
 # nothing once the formula is uninstalled.
 shell_rc_refs() {
     local f=$1 prefix=$2 rc
-    for rc in "${SHELL_RC_FILES[@]}"; do
-        [[ -f "${HOME}/${rc}" ]] || continue
-        awk -v a="${prefix}/opt/${f}" -v b="${prefix}/Cellar/${f}/" -v name="~/${rc}" '
+    shell_rc_scan
+    for rc in "${SHELL_RC_PATHS[@]+"${SHELL_RC_PATHS[@]}"}"; do
+        awk -v a="${prefix}/opt/${f}" -v b="${prefix}/Cellar/${f}/" -v name="$(home_tilde "${rc}")" '
             /^[[:space:]]*#/ { next }
             {
                 s = $0
@@ -566,7 +665,7 @@ shell_rc_refs() {
                     s = substr(s, i + length(a))
                 }
                 if (index($0, b) > 0) print name ":" FNR ": " $0
-            }' "${HOME}/${rc}"
+            }' "${rc}"
     done
 }
 
@@ -668,6 +767,7 @@ plan_binary_note() {
 # Read-only.
 migration_classify() {
     local check_binaries=${1:-}
+    shell_rc_scan
     PLAN_LEAVES="" PLAN_HAS_NOTES=false PLAN_HAS_SETTINGS=false
     PLAN_SAME=() PLAN_DIFFER=() PLAN_APPROX=() PLAN_NONE=() PLAN_READY=() PLAN_DIFFER_RAW=()
     if [[ "${HAS_PORT}" != true ]]; then
