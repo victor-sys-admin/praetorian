@@ -58,7 +58,7 @@ fi
 # ----------------------------------------------------------------------------
 # Constants
 # ----------------------------------------------------------------------------
-readonly PRAETORIAN_VERSION="1.7.1"
+readonly PRAETORIAN_VERSION="1.8.0"
 # State directory (logs, quarantine, lock): PRAETORIAN_HOME from the
 # environment, ~/praetorian by default. Checked by check_home once lib/
 # is loaded, before anything is written.

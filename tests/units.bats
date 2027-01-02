@@ -742,8 +742,8 @@ call() {
 }
 
 @test "doctor_path: an empty PATH entry isn't a problem, a dead one is reported once" {
-    run call 'PATH="/usr/bin:/bin::/nonexistent/dir:/nonexistent/dir/:"; doctor_path /p; echo "problems=${DOCTOR_PROBLEMS}"'
-    [[ "${output}" == *"/nonexistent/dir"*"problems=1" ]] || false
+    run call 'PATH="/usr/bin:/bin::/nonexistent/dir:/nonexistent/dir/:"; doctor_path /p; echo "problems=${DOCTOR_PROBLEMS} notices=${DOCTOR_NOTICES}"'
+    [[ "${output}" == *"/nonexistent/dir"*"problems=0 notices=1" ]] || false
 }
 
 @test "doctor_untrusted_casks: a Caskroom that isn't there → none; casks without a receipt are logged" {
@@ -834,4 +834,100 @@ call() {
         run "${BATS_TEST_DIRNAME}/../praetorian-schedule" status
         [[ "${output}" == *"Schedule    : unreadable"* ]] || false
     done
+}
+
+# --- Files the shell startup files source --------------------------------------
+
+@test "shell_sourced_files: the ways to source a plain path" {
+    cat >"${T}/rc" <<'EOF'
+source ~/a1
+. "$HOME/a2"
+. "${HOME}/a3"   # comment
+source "$HOME"/a4
+[ -f ~/a5 ] && . ~/a5
+if [ -r "/abs/a6" ]; then source '/abs/a6'; fi
+[[ -s "$HOME/a7" ]] && \. "$HOME/a7"
+source "$HOME/with space/a8"; source ~/with\ space/a9
+if test -f x; . ~/a10; end
+builtin source ~/a11 || true
+{ . ~/a12; }
+  (source ~/a13)
+source ~/a14;echo
+test -f x; and source ~/a15
+EOF
+    run call 'HOME=/H; shell_sourced_files "${T}/rc"'
+    [ "${status}" -eq 0 ]
+    local expected
+    expected=$(printf '%s\n' /H/a1 /H/a2 /H/a3 /H/a4 /H/a5 /abs/a6 /H/a7 "/H/with space/a8" "/H/with space/a9" \
+        /H/a10 /H/a11 /H/a12 /H/a13 /H/a14 /H/a15)
+    [ "${output}" = "${expected}" ]
+}
+
+@test "shell_sourced_files: comments, variables, commands, patterns, relative paths → left out, nothing run" {
+    cat >"${T}/rc" <<'EOF'
+# source ~/no1
+  # before; source ~/no1
+echo hi # source ~/no2
+source "$ZDOTDIR/no3"
+source $(touch PWNED)/no4
+source <(touch PWNED)
+source `touch PWNED`/no6
+. ./no7
+source '~/no8'
+source '$HOME/no9'
+source ~/.zsh/*.no10
+source "~/no11"
+source "$HOMEBREW/no12"
+resource ~/no13
+ls . ~/no14
+source ~/"$X"/no15
+source "$HOME/unterminated no16
+source "$HOME/$(touch PWNED)/no17"
+source "$HOME/`touch PWNED`/no18"
+source ~/{no19,x}
+source ~/no[2]0
+source ~/no?1
+EOF
+    run call 'cd "${T}"; HOME=/H; shell_sourced_files "${T}/rc"; echo "rc=$?"'
+    [ "${output}" = "rc=0" ]
+    [ ! -e "${T}/PWNED" ]
+}
+
+@test "shell_rc_scan: nested files, a loop, each file once; directories, pipes and missing files left out" {
+    echo 'source ~/one; source ~/missing; source ~/dir; source ~/pipe; . ~/.zshrc' >"${HOME}/.zshrc"
+    echo '. ~/.zshrc; . ~/two' >"${HOME}/one"
+    echo 'source ~/one' >"${HOME}/two"
+    echo '. ~/one' >"${HOME}/.profile"
+    mkdir "${HOME}/dir"
+    mkfifo "${HOME}/pipe"
+    run call 'shell_rc_scan; for p in "${SHELL_RC_PATHS[@]}"; do home_tilde "${p}"; echo; done'
+    [ "${output}" = $'~/.zshrc\n~/.profile\n~/one\n~/two' ]
+    # No startup file at all.
+    run call 'HOME="${T}"; shell_rc_scan; echo "n=${#SHELL_RC_PATHS[@]}"; shell_rc_refs gh /p; rc_lines_with /x; echo "rc=$?"'
+    [ "${output}" = $'n=0\nrc=0' ]
+}
+
+@test "shell_rc_scan: a formula's own file isn't read, through a link or a linked directory either" {
+    mkdir -p "${T}/brew/Cellar/foo/1/share" "${T}/brew/opt" "${T}/brew/etc"
+    echo x >"${T}/brew/Cellar/foo/1/share/foo.zsh"
+    ln -s ../Cellar/foo/1 "${T}/brew/opt/foo"
+    ln -s ../Cellar/foo/1/share/foo.zsh "${T}/brew/etc/foo.zsh"
+    echo x >"${T}/brew/etc/mine.zsh"
+    printf 'source %s\n' "${T}/brew/opt/foo/share/foo.zsh" "${T}/brew/etc/foo.zsh" "${T}/brew/etc/mine.zsh" >"${HOME}/.zshrc"
+    run call 'shell_rc_scan; printf "%s\n" "${SHELL_RC_PATHS[@]}"'
+    [ "${output}" = "${HOME}/.zshrc"$'\n'"${T}/brew/etc/mine.zsh" ]
+}
+
+@test "shell_rc_scan: 100 files read, the 101st said in the log" {
+    local i script='log_detail() { echo "log: $*"; }; shell_rc_scan; echo "n=${#SHELL_RC_PATHS[@]}"'
+    for ((i = 1; i <= 99; i++)); do
+        : >"${HOME}/f${i}"
+        echo "source ~/f${i}"
+    done >"${HOME}/.zshrc"
+    run call "${script}"
+    [ "${output}" = "n=100" ]
+    : >"${HOME}/f100"
+    echo "source ~/f100" >>"${HOME}/.zshrc"
+    run call "${script}"
+    [[ "${output}" == "log: Shell files: more than 100, the others aren't read (${HOME}/f100"*$'\n'"n=100" ]] || false
 }

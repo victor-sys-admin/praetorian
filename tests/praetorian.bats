@@ -571,6 +571,24 @@ EOF
     [ "${status}" -eq 1 ]
 }
 
+@test "--migrate: Homebrew path in a file ~/.zshrc sources → refused, line quoted" {
+    with_macports
+    export BREW_PREFIX=/usr/local
+    export BREW_LIST_FILES="/usr/local/Cellar/mysql-client/9.4/bin/mysql"
+    export PORT_AVAILABLE="mysql8"
+    mkdir -p "${HOME}/.zsh"
+    echo '[ -f ~/.zsh/dev.zshrc ] && source ~/.zsh/dev.zshrc' >"${HOME}/.zshrc"
+    # shellcheck disable=SC2016  # $PATH stays literal: it's the file's content
+    printf '\nexport PATH="/usr/local/opt/mysql-client/bin:$PATH"\n' >"${HOME}/.zsh/dev.zshrc"
+    run "${PRAETORIAN}" --migrate mysql-client=mysql8
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"BLOCKED: your shell uses Homebrew paths of mysql-client"* ]] || false
+    # shellcheck disable=SC2016  # literal $PATH, as printed by praetorian
+    [[ "${output}" == *'~/.zsh/dev.zshrc:2: export PATH="/usr/local/opt/mysql-client/bin:$PATH"'* ]] || false
+    run grep -q install "${PORT_CALLS}"
+    [ "${status}" -eq 1 ]
+}
+
 @test "--migrate: MacPorts install failed → Homebrew untouched" {
     with_macports
     export BREW_LIST_FILES="/usr/local/Cellar/wget/1.25/bin/wget"

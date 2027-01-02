@@ -114,6 +114,22 @@ fake_pkgutil() {
     [ -d "${BREW_PREFIX}/Cellar/openvpn" ]
 }
 
+@test "doctor: notices are counted apart, and only problems change the exit code" {
+    : >"${BATS_TEST_TMPDIR}/file"
+    run_doctor "${TEST_PATH}:/opt/gone/bin:${BATS_TEST_TMPDIR}/file"
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"• PATH: ${BATS_TEST_TMPDIR}/file isn't a directory (harmless)."* ]] || false
+    [[ "${output}" == *"✓ No problem found. 2 notice(s): nothing broken."* ]] || false
+    [[ "${output}" != *"PATH: every entry exists."* ]] || false
+    mkdir -p "${BREW_PREFIX}/Cellar/openvpn"
+    run_doctor "${TEST_PATH}:/opt/gone/bin"
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"! 1 problem(s) found. praetorian changed nothing: what to do is written above. 1 notice(s): nothing broken."* ]] || false
+    run_doctor
+    [ "${status}" -eq 2 ]
+    [[ "${output}" != *"notice(s)"* ]] || false
+}
+
 # --- a/b. pipx ---------------------------------------------------------------
 
 @test "doctor pipx: Python gone → pipx reinstall with MacPorts' Python of the same version" {
@@ -127,6 +143,7 @@ fake_pkgutil() {
 }
 
 @test "doctor pipx: no MacPorts Python of that version → install it first" {
+    with_macports
     pipx_venv poetry "${BREW_PREFIX}/opt/python@3.12/bin/python3.12" 3.12.9
     run_doctor
     [ "${status}" -eq 2 ]
@@ -146,6 +163,7 @@ fake_pkgutil() {
 }
 
 @test "doctor pipx: working, but on Homebrew's Python → warning with the reinstall command" {
+    with_macports
     fake_exe "${BREW_PREFIX}/Cellar/python@3.13/3.13.5/bin/python3.13"
     ln -s ../Cellar/python@3.13/3.13.5 "${BREW_PREFIX}/opt/python@3.13"
     pipx_venv poetry "${BREW_PREFIX}/opt/python@3.13/bin/python3.13" 3.13.5
@@ -153,6 +171,42 @@ fake_pkgutil() {
     [ "${status}" -eq 2 ]
     [[ "${output}" == *"pipx environment poetry runs on Homebrew's python@3.13: it breaks as soon as that formula is uninstalled."* ]] || false
     [[ "${output}" == *"pipx reinstall poetry --python ${PRAETORIAN_PORT_PREFIX}/bin/python3.13"* ]] || false
+}
+
+@test "doctor pipx: on Homebrew's Python, no MacPorts → said, not a problem, nothing to run" {
+    fake_exe "${BREW_PREFIX}/Cellar/python@3.13/3.13.5/bin/python3.13"
+    ln -s ../Cellar/python@3.13/3.13.5 "${BREW_PREFIX}/opt/python@3.13"
+    pipx_venv ansible-core "${BREW_PREFIX}/opt/python@3.13/bin/python3.13" 3.13.5
+    pipx_venv poetry "${BREW_PREFIX}/opt/python@3.13/bin/python3.13" 3.13.5
+    run_doctor
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"pipx: 2 environment(s) on a Homebrew Python, which praetorian never removes while they use it: ansible-core (python@3.13), poetry (python@3.13)."* ]] || false
+    [[ "${output}" == *"pipx: 2 environment(s), all on a working Python."* ]] || false
+    [[ "${output}" != *"sudo port"* && "${output}" != *"pipx reinstall"* ]] || false
+    # MacPorts' Python of that version is there: somewhere to move to.
+    fake_exe "${PRAETORIAN_PORT_PREFIX}/bin/python3.13"
+    run_doctor
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"pipx reinstall poetry --python ${PRAETORIAN_PORT_PREFIX}/bin/python3.13"* ]] || false
+}
+
+@test "doctor pipx: broken, no MacPorts → repaired with Homebrew's Python, installed first when missing" {
+    pipx_venv poetry "${BREW_PREFIX}/Cellar/python@3.12/3.12.1/bin/python3.12" 3.12.1
+    pipx_venv local "${BREW_PREFIX}/Cellar/python@3.12/3.12.1/bin/python3.12" 3.12.1 /tmp/gone.XXXX/local
+    mkdir -p "${VENVS}/bare"
+    local py="${BREW_PREFIX}/opt/python@3.12/bin/python3.12"
+    run_doctor
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"pipx environment poetry is broken"*"brew install python@3.12 "*"pipx reinstall poetry --python ${py}"* ]] || false
+    [[ "${output}" == *"ln -sfn ${py} ${VENVS}/local/bin/python3.12"* ]] || false
+    [[ "${output}" == *"pipx reinstall bare --python <a working Python, e.g. ${BREW_PREFIX}/bin/python3>"* ]] || false
+    [[ "${output}" != *"sudo port"* && "${output}" != *"${PRAETORIAN_PORT_PREFIX}"* ]] || false
+    # That version is installed: the environment named an older Cellar path.
+    fake_exe "${py}"
+    run_doctor
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"pipx reinstall poetry --python ${py}"* ]] || false
+    [[ "${output}" != *"brew install python"* ]] || false
 }
 
 @test "doctor pipx: on MacPorts' Python, PIPX_HOME with a space → fine" {
@@ -508,17 +562,42 @@ poetry_on_homebrew_python() {
     # shellcheck disable=SC2016  # a literal $PATH, as in a real ~/.zshrc
     printf '# export PATH="/opt/openjdk@17/bin:$PATH"\nexport PATH="/opt/openjdk@17/bin:$PATH"\n' >"${HOME}/.zshrc"
     run_doctor "${TEST_PATH}:/opt/openjdk@17/bin"
-    [ "${status}" -eq 2 ]
-    [[ "${output}" == *"PATH: /opt/openjdk@17/bin doesn't exist."* ]] || false
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"• PATH: /opt/openjdk@17/bin doesn't exist (harmless)."* ]] || false
     [[ "${output}" == *"Remove it from: ~/.zshrc:2"* ]] || false
     [[ "${output}" != *"~/.zshrc:1"* ]] || false
+}
+
+@test "doctor PATH: missing directory set in a file the startup files source → that file and line" {
+    mkdir -p "${HOME}/.zsh"
+    echo 'source ~/.zsh/dev.zshrc' >"${HOME}/.zshrc"
+    # shellcheck disable=SC2016  # a literal $PATH
+    printf '\n# /opt/gone/sbin\nexport PATH="/opt/gone/sbin:$PATH"\n' >"${HOME}/.zsh/dev.zshrc"
+    echo "export PATH=\"${BREW_PREFIX}/opt/mysql-client/bin:\$PATH\"" >>"${HOME}/.zsh/dev.zshrc"
+    run_doctor "${TEST_PATH}:/opt/gone/sbin:${BREW_PREFIX}/opt/mysql-client/bin:/opt/nowhere/bin:${BREW_PREFIX}/opt/other/bin"
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"PATH: /opt/gone/sbin doesn't exist (harmless)."$'\n'*"Remove it from: ~/.zsh/dev.zshrc:3"$'\n'* ]] || false
+    [[ "${output}" == *"the formula mysql-client, which isn't installed."$'\n'*"Remove it from: ~/.zsh/dev.zshrc:4"$'\n'* ]] || false
+    [[ "${output}" == *"Not found in your shell startup files, in the files they source with a plain path, nor in /etc/paths.d."* ]] || false
+    [[ "${output}" == *"Not found in your shell startup files, nor in the files they source with a plain path."* ]] || false
+}
+
+@test "doctor PATH: entries macOS adds itself aren't reported" {
+    mkdir -p "${PRAETORIAN_DOCTOR_ROOT}/etc/paths.d"
+    echo "/pkg/env/global/bin" >"${PRAETORIAN_DOCTOR_ROOT}/etc/paths.d/10-pmk-global"
+    run_doctor "${TEST_PATH}:/pkg/env/global/bin:/var/run/com.apple.gone/bin:/System/Cryptexes/Gone/bin"
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"PATH: every entry exists."* ]] || false
+    # Only that directory of /pkg.
+    run_doctor "${TEST_PATH}:/pkg/env/global/bin/gone"
+    [[ "${output}" == *"PATH: /pkg/env/global/bin/gone doesn't exist"* ]] || false
 }
 
 @test "doctor PATH: missing directory found in /etc/paths.d" {
     mkdir -p "${PRAETORIAN_DOCTOR_ROOT}/etc/paths.d"
     echo "/Applications/Gone.app/Contents/MacOS" >"${PRAETORIAN_DOCTOR_ROOT}/etc/paths.d/Gone"
     run_doctor "${TEST_PATH}:/Applications/Gone.app/Contents/MacOS"
-    [ "${status}" -eq 2 ]
+    [ "${status}" -eq 0 ]
     [[ "${output}" == *"Remove it from: ${PRAETORIAN_DOCTOR_ROOT}/etc/paths.d/Gone:1"* ]] || false
 }
 

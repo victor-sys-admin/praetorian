@@ -204,6 +204,16 @@ EOF
     [ "${output}" = "pkgconf" ]
 }
 
+@test "prune: a formula named in a file the shell startup files source is kept" {
+    # shellcheck disable=SC2016  # $HOME stays literal: it's the file's content
+    echo '. "$HOME/.aliases"' >"${HOME}/.bashrc"
+    echo "alias psql=${BREW_PREFIX}/opt/libpq/bin/psql" >"${HOME}/.aliases"
+    export BREW_LEAVES="libpq" BREW_ON_REQUEST=""
+    run prune_interactive
+    [[ "${output}" == *"Kept: libpq — named in ~/.aliases:1"* ]] || false
+    [ -z "$(uninstalls)" ]
+}
+
 @test "prune: a formula named in the shell startup files is kept" {
     echo "export PATH=\"${BREW_PREFIX}/opt/libpq/bin:\$PATH\"" >"${HOME}/.zshrc"
     export BREW_LEAVES="libpq" BREW_ON_REQUEST=""
