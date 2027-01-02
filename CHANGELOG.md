@@ -11,6 +11,33 @@ since that release are listed under "Unreleased", above it, until the
 next version takes them. Git tags start at 1.5.0: the earlier versions
 have none.
 
+## 1.8.0 - 2027-01-02
+
+### Changed
+
+- `--doctor` separates problems from notices. A `PATH` entry whose
+  directory doesn't exist breaks nothing: it is now a notice, counted
+  apart, and **`--doctor` exits `0` when it only has notices** (it exited
+  `2`). An entry that belongs to a Homebrew formula you no longer have is
+  still a problem. The verdict no longer promises a command when there is
+  none.
+
+### Fixed
+
+- A Homebrew path set in a file that `~/.zshrc` or another shell startup
+  file sources (`source ~/.zsh/dev.zshrc`) wasn't seen: `--migrate` and
+  `--prune` could remove the formula and leave that line pointing to
+  nothing, and `--doctor` couldn't say where a dead `PATH` entry came
+  from. The files sourced with a plain path (absolute, or from `~` or
+  `$HOME`) are now read too, as text: nothing in them is run. A path built
+  from another variable, a command or a pattern isn't followed.
+- `--doctor` advised removing `/pkg/env/global/bin` from
+  `/etc/paths.d/10-pmk-global`, a file macOS 27 installs itself.
+- `--doctor` on a Mac without MacPorts advised `sudo port install`. A
+  pipx environment that works on a Homebrew Python is no longer a problem
+  there (praetorian keeps that Python), and the repair of a broken one
+  uses Homebrew's Python.
+
 ## 1.7.1 - 2027-01-02
 
 ### Fixed
