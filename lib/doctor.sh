@@ -27,6 +27,7 @@
 readonly DOCTOR_ROOT="${PRAETORIAN_DOCTOR_ROOT:-}"
 
 DOCTOR_PROBLEMS=0     # problems found by this run
+DOCTOR_NOTICES=0      # harmless leftovers: said, but not problems
 DOCTOR_RC=0           # exit code for main: 0 nothing found, 2 problems
 DOCTOR_BREW_PREFIX="" # brew --prefix, cached (see doctor_brew_prefix)
 
@@ -55,6 +56,18 @@ doctor_problem() {
     shift
     DOCTOR_PROBLEMS=$((DOCTOR_PROBLEMS + n))
     warn "$1"
+    shift
+    for line in "$@"; do
+        say "      ${line}"
+    done
+}
+
+# doctor_notice "<what is left>" ["<fix line>" …]: something that breaks
+# nothing. Counted apart: it doesn't change the exit code.
+doctor_notice() {
+    local line
+    DOCTOR_NOTICES=$((DOCTOR_NOTICES + 1))
+    info "$1"
     shift
     for line in "$@"; do
         say "      ${line}"
@@ -103,16 +116,17 @@ link_hops() {
     done
 }
 
-# The lines of the shell startup files (and /etc/paths, /etc/paths.d)
-# that mention a text, as "~/.zshrc:13", one per line. Comments skipped.
-# For Homebrew paths, shell_rc_refs (lib/migrate.sh) is used instead.
+# The lines of the shell startup files, of the files they source (and of
+# /etc/paths, /etc/paths.d) that mention a text, as "~/.zshrc:13", one per
+# line. Comments skipped. For Homebrew paths, shell_rc_refs
+# (lib/migrate.sh) is used instead.
 rc_lines_with() {
     local text=$1 rc f
-    for rc in "${SHELL_RC_FILES[@]}"; do
-        [[ -f "${HOME}/${rc}" ]] || continue
-        awk -v t="${text}" -v name="~/${rc}" '
+    shell_rc_scan
+    for rc in "${SHELL_RC_PATHS[@]+"${SHELL_RC_PATHS[@]}"}"; do
+        awk -v t="${text}" -v name="$(home_tilde "${rc}")" '
             /^[[:space:]]*#/ { next }
-            index($0, t) > 0 { print name ":" FNR }' "${HOME}/${rc}" 2>/dev/null || true
+            index($0, t) > 0 { print name ":" FNR }' "${rc}" 2>/dev/null || true
     done
     for f in "${DOCTOR_ROOT}/etc/paths" "${DOCTOR_ROOT}"/etc/paths.d/*; do
         [[ -f "${f}" ]] || continue
@@ -238,17 +252,34 @@ venv_inspect() {
     return 0
 }
 
+# True when MacPorts can run the environment: it is installed, or its
+# Python of that version (VENV_MINOR) is there.
+venv_macports() {
+    [[ "${HAS_PORT}" == true || (-n "${VENV_MINOR}" && -x "${PORT_PREFIX}/bin/python${VENV_MINOR}") ]]
+}
+
 # Fix lines for a pipx environment that has to move to another Python:
 # pipx reinstall, or, when it was installed from a local folder that is
-# gone (pipx reinstall needs the source), the repair in place.
+# gone (pipx reinstall needs the source), the repair in place. The Python
+# is MacPorts', or Homebrew's on a Mac without MacPorts.
+# pipx_fix_lines <venv> <brew prefix>, after venv_inspect.
 pipx_fix_lines() {
-    local v=$1 name=${1##*/} minor=$VENV_MINOR src py
-    py="${PORT_PREFIX}/bin/python${minor:-3.X}"
-    if [[ -z "${minor}" ]]; then
-        echo "pipx reinstall $(shq "${name}") --python <a Python outside Homebrew, e.g. ${PORT_PREFIX}/bin/python3.X>"
-        return 0
+    local v=$1 prefix=$2 name=${1##*/} minor=$VENV_MINOR src py
+    if [[ -z "${prefix}" ]] || venv_macports; then
+        py="${PORT_PREFIX}/bin/python${minor:-3.X}"
+        if [[ -z "${minor}" ]]; then
+            echo "pipx reinstall $(shq "${name}") --python <a Python outside Homebrew, e.g. ${py}>"
+            return 0
+        fi
+        [[ -x "${py}" ]] || echo "sudo port install python${minor//./}   (MacPorts' Python ${minor}, not installed yet)"
+    else
+        if [[ -z "${minor}" ]]; then
+            echo "pipx reinstall $(shq "${name}") --python <a working Python, e.g. ${prefix}/bin/python3>"
+            return 0
+        fi
+        py="${prefix}/opt/python@${minor}/bin/python${minor}"
+        [[ -x "${py}" ]] || echo "brew install python@${minor}   (Homebrew's Python ${minor}, not installed)"
     fi
-    [[ -x "${py}" ]] || echo "sudo port install python${minor//./}   (MacPorts' Python ${minor}, not installed yet)"
     src=$(pipx_source "${v}")
     case "${src}" in
         /* | ./* | ../* | "~"* | file:*)
@@ -265,9 +296,12 @@ pipx_fix_lines() {
     echo "pipx reinstall $(shq "${name}") --python $(shq "${py}")"
 }
 
-# a. broken environments, b. environments on a Homebrew Python.
+# a. broken environments, b. environments on a Homebrew Python: to move to
+#    MacPorts' Python. Without MacPorts there is nowhere better to go: a
+#    working one is only said, since no session of praetorian removes its
+#    Python (keep_external_formulae, --prune).
 doctor_pipx() {
-    local prefix=$1 home v name line n=0 before=${DOCTOR_PROBLEMS}
+    local prefix=$1 home v name line n=0 on_brew="" nkept=0 before=${DOCTOR_PROBLEMS}
     home=$(pipx_home)
     if [[ -z "${home}" ]]; then
         info "pipx: no environment (${PIPX_HOME:-~/.local/pipx}): skipped."
@@ -280,10 +314,13 @@ doctor_pipx() {
         venv_inspect "${v}" "${prefix}"
         local -a fix=()
         if [[ "${VENV_BROKEN}" == true ]]; then
-            while IFS= read -r line; do fix+=("${line}"); done < <(pipx_fix_lines "${v}")
+            while IFS= read -r line; do fix+=("${line}"); done < <(pipx_fix_lines "${v}" "${prefix}")
             doctor_problem 1 "pipx environment ${name} is broken: its Python (${VENV_TARGET}) no longer exists, its commands fail." "${fix[@]}"
+        elif [[ -n "${VENV_FORMULA}" && -e "${prefix}/opt/${VENV_FORMULA}" ]] && ! venv_macports; then
+            nkept=$((nkept + 1))
+            on_brew+="${on_brew:+, }${name} (${VENV_FORMULA})"
         elif [[ -n "${VENV_FORMULA}" ]]; then
-            while IFS= read -r line; do fix+=("${line}"); done < <(pipx_fix_lines "${v}")
+            while IFS= read -r line; do fix+=("${line}"); done < <(pipx_fix_lines "${v}" "${prefix}")
             if [[ -e "${prefix}/opt/${VENV_FORMULA}" ]]; then
                 doctor_problem 1 "pipx environment ${name} runs on Homebrew's ${VENV_FORMULA}: it breaks as soon as that formula is uninstalled." "${fix[@]}"
             else
@@ -298,7 +335,10 @@ doctor_pipx() {
         [[ "${VENV_BROKEN}" != true ]] ||
             info "${C_DIM}pipx shared libraries: their Python (${VENV_TARGET}) is gone; pipx rebuilds them by itself at its next install or upgrade.${C_RESET}"
     fi
-    ((DOCTOR_PROBLEMS > before)) || ok "pipx: ${n} environment(s), all on a working Python outside Homebrew."
+    ((nkept == 0)) ||
+        info "pipx: ${nkept} environment(s) on a Homebrew Python, which praetorian never removes while they use it: ${on_brew}."
+    ((DOCTOR_PROBLEMS > before)) ||
+        ok "pipx: ${n} environment(s), all on a working Python$( ((nkept > 0)) || printf ' outside Homebrew')."
 }
 
 # ----------------------------------------------------------------------------
@@ -386,20 +426,23 @@ doctor_brew_ownership() {
 # ----------------------------------------------------------------------------
 # d. PATH entries that lead nowhere: a removed JDK (/opt/openjdk@17/bin),
 #    or <prefix>/opt/<formula>/bin of a formula that was uninstalled or
-#    migrated. Harmless for the shell, but they hide the real problem
-#    when a command is "not found", and they come back in every terminal.
+#    migrated. The shell skips them. The first is only a notice; the
+#    second is a problem: you wanted that formula's commands, and they are
+#    gone, or come from somewhere else.
 # ----------------------------------------------------------------------------
 doctor_path() {
-    local prefix=$1 dir seen=":" f port where before=${DOCTOR_PROBLEMS}
+    local prefix=$1 dir seen=":" f port where why before=$((DOCTOR_PROBLEMS + DOCTOR_NOTICES))
     local -a dirs=()
     IFS=: read -r -a dirs <<<"${PATH}"
     for dir in "${dirs[@]+"${dirs[@]}"}"; do
         dir=${dir%/}
         [[ -n "${dir}" && "${seen}" != *":${dir}:"* ]] || continue
         seen+="${dir}:"
-        # macOS's own entries (/etc/paths.d/10-cryptex): they only exist
-        # while a cryptex is mounted.
-        case "${dir}" in /var/run/com.apple.* | /System/*) continue ;; esac
+        # macOS's own entries: those of /etc/paths.d/10-cryptex only exist
+        # while a cryptex is mounted, and macOS 27 installs 10-pmk-global
+        # without creating its directory. Not files to edit: an update of
+        # macOS can put them back.
+        case "${dir}" in /var/run/com.apple.* | /System/* | /pkg/env/global/bin) continue ;; esac
         if [[ -n "${prefix}" && "${dir}" == "${prefix}/opt/"* && ! -e "${dir}" ]]; then
             f=${dir#"${prefix}/opt/"}
             f=${f%%/*}
@@ -426,22 +469,24 @@ doctor_path() {
             if [[ -n "${where}" ]]; then
                 fix+=("Remove it from: ${where% }")
             else
-                fix+=("Not in your shell startup files: look in the files they source.")
+                fix+=("Not found in your shell startup files, nor in the files they source with a plain path.")
             fi
             [[ -z "${port}" ]] || fix+=("${f} was migrated to MacPorts (${port}): its commands are in ${PORT_PREFIX}/bin.")
             doctor_problem 1 "PATH: ${dir} belongs to the formula ${f}, which isn't installed." "${fix[@]}"
         elif [[ ! -d "${dir}" ]]; then
             where=$(rc_lines_with "${dir}" | sort -u | tr '\n' ' ' || true)
+            why="doesn't exist"
+            [[ ! -e "${dir}" ]] || why="isn't a directory"
             if [[ -n "${where}" ]]; then
-                doctor_problem 1 "PATH: ${dir} $([[ -e "${dir}" ]] && echo "isn't a directory" || echo "doesn't exist")." \
+                doctor_notice "PATH: ${dir} ${why} (harmless)." \
                     "Remove it from: ${where% }"
             else
-                doctor_problem 1 "PATH: ${dir} $([[ -e "${dir}" ]] && echo "isn't a directory" || echo "doesn't exist")." \
-                    "Not in your shell startup files nor /etc/paths.d: look in the files they source."
+                doctor_notice "PATH: ${dir} ${why} (harmless)." \
+                    "Not found in your shell startup files, in the files they source with a plain path, nor in /etc/paths.d."
             fi
         fi
     done
-    ((DOCTOR_PROBLEMS > before)) || ok "PATH: every entry exists."
+    ((DOCTOR_PROBLEMS + DOCTOR_NOTICES > before)) || ok "PATH: every entry exists."
 }
 
 # ----------------------------------------------------------------------------
@@ -963,9 +1008,10 @@ doctor_settings() {
 # Always returns 0 (see main): the verdict is in DOCTOR_RC.
 doctor_run() {
     section "Health check (read-only)"
-    say "${C_DIM}Nothing is changed: each problem comes with the command that fixes it.${C_RESET}"
+    say "${C_DIM}Nothing is changed: each problem comes with what fixes it.${C_RESET}"
     local prefix=""
     [[ "${HAS_BREW}" != true ]] || prefix=$(doctor_brew_prefix)
+    shell_rc_scan
 
     doctor_pipx "${prefix}"
     if [[ -n "${prefix}" ]]; then
@@ -990,11 +1036,13 @@ doctor_run() {
     fi
     doctor_clt_headers
 
+    local notices=""
+    ((DOCTOR_NOTICES == 0)) || notices=" ${DOCTOR_NOTICES} notice(s): nothing broken."
     say ""
     if ((DOCTOR_PROBLEMS == 0)); then
-        ok "No problem found."
+        ok "No problem found.${notices}"
     else
-        warn "${DOCTOR_PROBLEMS} problem(s) found. praetorian changed nothing: the commands above fix them."
+        warn "${DOCTOR_PROBLEMS} problem(s) found. praetorian changed nothing: what to do is written above.${notices}"
     fi
     # shellcheck disable=SC2034  # read by main (../praetorian)
     DOCTOR_RC=$((DOCTOR_PROBLEMS == 0 ? 0 : 2))
