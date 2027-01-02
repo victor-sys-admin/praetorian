@@ -6,9 +6,10 @@
 #
 # "call" runs a script after sourcing praetorian; the functions it defines
 # replace praetorian's (or a command), so each test only reaches the
-# condition it is about. The scripts are single-quoted on purpose.
+# condition it is about. The scripts are single-quoted on purpose, and "~"
+# is the text praetorian prints, not a path (SC2088).
 #
-# shellcheck disable=SC2016,SC2030,SC2031
+# shellcheck disable=SC2016,SC2030,SC2031,SC2088
 
 setup() {
     export HOME="${BATS_TEST_TMPDIR}/home"
@@ -506,6 +507,22 @@ call() {
     [[ "${output}" == *"Nothing was done (dry-run): a real run would install foo + bar"* ]] || false
     run call "${script}" false
     [[ "${output}" == *"foo + bar installed with MacPorts; foo was NOT uninstalled"* ]] || false
+}
+
+@test "migrate_check_external: the advice fits the users: pipx, npm, a library, or both" {
+    local script='f=$1 short=$1 spec_ports=x; USERS=$2; formula_external_users() { echo "${USERS}"; }; migrate_check_external'
+    run call "${script}" python@3.13 "pipx environment poetry"
+    [[ "${output}" == *"→ pipx: pipx reinstall"* ]] || false
+    [[ "${output}" != *"load its libraries"* ]] || false
+    run call "${script}" python@3.13 "~/bin/embed (loads Python.framework)"
+    [[ "${output}" == *"→ pipx: "*"; those that load its libraries: build or install them again"* ]] || false
+    run call "${script}" node "~/bin/shell (loads libnode.141.dylib)"
+    [[ "${output}" == *"→ npm: "*"; those that load its libraries"* ]] || false
+    run call "${script}" node@22 "~/bin/shell (loads libnode.127.dylib)"
+    [[ "${output}" == *"→ npm: "*"; those that load its libraries"* ]] || false
+    run call "${script}" gmp "~/bin/ruby (loads libgmp.10.dylib)"
+    [[ "${output}" == *"→ Build or install them again without Homebrew's gmp"* ]] || false
+    [[ "${output}" != *"those that load"* ]] || false
 }
 
 # --- Session -----------------------------------------------------------------------

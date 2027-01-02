@@ -116,6 +116,17 @@ uninstalls() {
     [ "$(uninstalls)" = "uninstall --formula libfoo" ]
 }
 
+@test "prune: a library a program outside Homebrew loads is kept, with why" {
+    mkdir -p "${HOME}/.rbenv/versions/3.4.1/bin"
+    printf '\001%s\000' "${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib" >"${HOME}/.rbenv/versions/3.4.1/bin/ruby"
+    chmod +x "${HOME}/.rbenv/versions/3.4.1/bin/ruby"
+    export BREW_LEAVES=$'gmp\nlibfoo' BREW_ON_REQUEST=""
+    printf 'y\n' >"${ANSWERS}"
+    run prune_interactive
+    [[ "${output}" == *"Kept: gmp — used outside Homebrew: ~/.rbenv/versions/3.4.1/bin/ruby (loads libgmp.10.dylib)"* ]] || false
+    [ "$(uninstalls)" = "uninstall --formula libfoo" ]
+}
+
 @test "prune: a build dependency of a formula built from source is kept, the real leftover removed" {
     export BREW_LEAVES=$'user/tap/cmake\nlibfoo' BREW_ON_REQUEST=""
     export BREW_INSTALLED_INFO="app:false:all:cmake user/tap/cmake:true:all: libfoo:true:all:"

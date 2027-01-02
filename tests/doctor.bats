@@ -7,8 +7,8 @@
 # and the system directories that exist: the doctor checks it.
 #
 # Each @test runs in its own subshell: the exported variables are meant to
-# stay local to it.
-# shellcheck disable=SC2030,SC2031
+# stay local to it. "~" is the text praetorian prints, not a path (SC2088).
+# shellcheck disable=SC2030,SC2031,SC2088
 
 setup() {
     export HOME="${BATS_TEST_TMPDIR}/home"
@@ -221,6 +221,138 @@ fake_pkgutil() {
     [ "${output}" = "rc=0" ]
 }
 
+# linked <file> <text>…: a stand-in for a compiled program, the texts
+# between null bytes as in a real one (the path of a library it loads is
+# written in the file).
+linked() {
+    local file=$1
+    shift
+    mkdir -p "$(dirname "${file}")"
+    printf '\317\372\355\376\001\000' >"${file}"
+    printf '%s\000\002' "$@" >>"${file}"
+    chmod +x "${file}"
+}
+
+@test "formula_external_users: a program of a version manager that loads a library of the formula" {
+    linked "${HOME}/.rbenv/versions/3.4.1/bin/ruby" "${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib" /usr/lib/libSystem.B.dylib
+    linked "${HOME}/.rbenv/versions/3.4.1/lib/ruby/openssl.bundle" "${BREW_PREFIX}/Cellar/openssl@3/3.6.0/lib/libssl.3.dylib"
+    chmod -x "${HOME}/.rbenv/versions/3.4.1/lib/ruby/openssl.bundle"
+    run in_praetorian 'formula_external_users gmp'
+    [ "${status}" -eq 0 ]
+    [ "${output}" = "~/.rbenv/versions/3.4.1/bin/ruby (loads libgmp.10.dylib)" ]
+    # By its tap name, and a library that isn't executable, through Cellar.
+    run in_praetorian 'formula_external_users homebrew/core/openssl@3'
+    [ "${output}" = "~/.rbenv/versions/3.4.1/lib/ruby/openssl.bundle (loads libssl.3.dylib)" ]
+    # Names that only start or end alike.
+    run in_praetorian 'formula_external_users gm; formula_external_users openssl; formula_external_users mp; echo "rc=$?"'
+    [ "${output}" = "rc=0" ]
+}
+
+@test "formula_external_users: an alias in opt/ → the formula it points to; a framework" {
+    mkdir -p "${BREW_PREFIX}/Cellar/openssl@3/3.6.0"
+    ln -s ../Cellar/openssl@3/3.6.0 "${BREW_PREFIX}/opt/openssl"
+    linked "${HOME}/.cargo/bin/tool" "${BREW_PREFIX}/opt/openssl/lib/libssl.3.dylib"
+    # python@* and node have their own checks (pipx, npm): this one too,
+    # without pipx and with a nodejs.org node.
+    linked "${HOME}/bin/embed" "${BREW_PREFIX}/opt/python@3.13/Frameworks/Python.framework/Versions/3.13/Python"
+    fake_exe "${BREW_PREFIX}/bin/node"
+    linked "${HOME}/bin/shell" "${BREW_PREFIX}/opt/node/lib/libnode.141.dylib"
+    run in_praetorian 'formula_external_users openssl; echo --; formula_external_users openssl@3; formula_external_users python@3.13; formula_external_users node'
+    [ "${output}" = $'--\n~/.cargo/bin/tool (loads libssl.3.dylib)\n~/bin/embed (loads Python.framework)\n~/bin/shell (loads libnode.141.dylib)' ]
+}
+
+@test "formula_external_users: a path that isn't a library, a document or a link into Homebrew → no user" {
+    linked "${HOME}/.cargo/bin/rustup" "${BREW_PREFIX}/opt/openssl@3/certs" "${BREW_PREFIX}/opt/gmp/"
+    linked "${HOME}/.local/share/notes.txt" "${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib"
+    chmod -x "${HOME}/.local/share/notes.txt"
+    linked "${BREW_PREFIX}/Cellar/app/1.0/bin/app" "${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib"
+    mkdir -p "${HOME}/.local/bin"
+    ln -s "${BREW_PREFIX}/Cellar/app/1.0/bin/app" "${HOME}/.local/bin/app"
+    # Another prefix, whose name only looks the same.
+    linked "${HOME}/.local/bin/other" "${BREW_PREFIX}x/opt/gmp/lib/libgmp.10.dylib"
+    run in_praetorian 'formula_external_users openssl@3; formula_external_users gmp; echo "rc=$?"'
+    [ "${output}" = "rc=0" ]
+}
+
+@test "formula_external_users: a Homebrew installed in ~/.local isn't outside Homebrew" {
+    export BREW_PREFIX="${HOME}/.local/homebrew"
+    linked "${BREW_PREFIX}/Cellar/app/1.0/bin/app" "${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib"
+    linked "${HOME}/.local/bin/mine" "${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib"
+    run in_praetorian 'formula_external_users gmp'
+    [ "${output}" = "~/.local/bin/mine (loads libgmp.10.dylib)" ]
+}
+
+@test "formula_external_users: 3 programs named, the 4th counted" {
+    local lib="${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib"
+    linked "${HOME}/.local/bin/a" "${lib}" "${BREW_PREFIX}/opt/gmp/lib/libgmpxx.4.dylib"
+    linked "${HOME}/.local/bin/b" "${lib}"
+    linked "${HOME}/.local/bin/c d" "${lib}"
+    run in_praetorian 'formula_external_users gmp'
+    [ "$(wc -l <<<"${output}" | tr -d ' ')" -eq 3 ]
+    [[ "${output}" == *"~/.local/bin/c d (loads libgmp.10.dylib)" ]] || false
+    linked "${HOME}/.local/bin/e" "${lib}"
+    run in_praetorian 'formula_external_users gmp'
+    [[ "${output}" == *$'\n1 more program(s) that load its libraries' ]] || false
+}
+
+@test "formula_external_users: libraries without the executable bit, in a directory that is a link; a file over 500 MB left out" {
+    local lib="${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib" e
+    mkdir -p "${HOME}/.pyenv"
+    ln -s "${BATS_TEST_TMPDIR}/elsewhere" "${HOME}/.pyenv/versions"
+    for e in dylib so node; do
+        linked "${BATS_TEST_TMPDIR}/elsewhere/3.13/ext.${e}" "${lib}"
+        chmod -x "${BATS_TEST_TMPDIR}/elsewhere/3.13/ext.${e}"
+    done
+    # Sparse: 501 MB long, a few bytes on the disk.
+    linked "${HOME}/bin/huge" "${lib}"
+    dd if=/dev/zero of="${HOME}/bin/huge" bs=1 count=1 seek=525336576 conv=notrunc 2>/dev/null
+    run in_praetorian 'formula_external_users gmp'
+    [ "${output}" = $'~/.pyenv/versions/3.13/ext.dylib (loads libgmp.10.dylib)\n~/.pyenv/versions/3.13/ext.node (loads libgmp.10.dylib)\n~/.pyenv/versions/3.13/ext.so (loads libgmp.10.dylib)' ]
+}
+
+@test "formula_external_users: a prefix with characters special to grep" {
+    export BREW_PREFIX="${BATS_TEST_TMPDIR}/c++ (old) [1]"
+    linked "${HOME}/bin/a" "${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib"
+    run in_praetorian 'formula_external_users gmp'
+    [ "${output}" = "~/bin/a (loads libgmp.10.dylib)" ]
+}
+
+@test "external_link_dirs: each place a program is looked for" {
+    local d n=0 want=""
+    for d in .local/share/mise/installs .rbenv/versions .rubies .rvm/rubies .rvm/gems .gem \
+        .pyenv/versions .nodenv/versions .nvm/versions .asdf/installs .plenv/versions \
+        .phpenv/versions perl5 .luarocks .opam .cabal/bin .cargo/bin go/bin bin \
+        "Library/Application Support/pipx/venvs"; do
+        n=$((n + 1))
+        linked "${HOME}/${d}/x/prog" "${BREW_PREFIX}/opt/lib${n}/lib/lib${n}.dylib"
+        want+="~/${d}/x/prog (loads lib${n}.dylib)"$'\n'
+    done
+    run in_praetorian "for i in \$(seq 1 ${n}); do formula_external_users \"lib\${i}\"; done"
+    [ "${output}" = "${want%$'\n'}" ]
+}
+
+@test "formula_external_users: a program in /usr/local/bin or sbin; Homebrew's own links there aren't users" {
+    # As on an Intel Mac: /usr/local is Homebrew's prefix.
+    export BREW_PREFIX="${PRAETORIAN_DOCTOR_ROOT}/usr/local"
+    local lib="${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib"
+    linked "${BREW_PREFIX}/Cellar/app/1.0/bin/app" "${lib}"
+    mkdir -p "${BREW_PREFIX}/bin"
+    ln -s ../Cellar/app/1.0/bin/app "${BREW_PREFIX}/bin/app"
+    run in_praetorian 'formula_external_users gmp; echo "rc=$?"'
+    [ "${output}" = "rc=0" ]
+    linked "${BREW_PREFIX}/bin/mine" "${lib}"
+    linked "${BREW_PREFIX}/sbin/myd" "${lib}"
+    run in_praetorian 'formula_external_users gmp'
+    [ "${output}" = "${BREW_PREFIX}/bin/mine (loads libgmp.10.dylib)"$'\n'"${BREW_PREFIX}/sbin/myd (loads libgmp.10.dylib)" ]
+}
+
+@test "external_links_scan: searched once per session" {
+    linked "${HOME}/bin/a" "${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib"
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    run in_praetorian 'external_links_scan; cp "${HOME}/bin/a" "${HOME}/bin/later"; external_links_scan; formula_external_users gmp'
+    [ "${output}" = "~/bin/a (loads libgmp.10.dylib)" ]
+}
+
 # --- keep_external_formulae ------------------------------------------------------
 
 # poetry_on_homebrew_python: a pipx environment on Homebrew's python@3.13,
@@ -242,6 +374,18 @@ poetry_on_homebrew_python() {
     [ "${status}" -eq 0 ]
     [[ "${output}" == *"python@3.13 stays in Homebrew"*"pipx environment poetry"* ]] || false
     [[ "${output}" == *"keep=wget,python@3.13" ]] || false
+}
+
+@test "keep_external_formulae: a library a program loads is listed, once its formula is installed" {
+    mkdir -p "${HOME}/praetorian/logs" "${BREW_PREFIX}/Cellar/gmp/6.3.0"
+    linked "${HOME}/.rbenv/versions/3.4.1/bin/ruby" "${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib" \
+        "${BREW_PREFIX}/opt/libyaml/lib/libyaml-0.2.dylib"
+    unset HOMEBREW_NO_CLEANUP_FORMULAE
+    # shellcheck disable=SC2016  # expanded by the inner bash
+    run in_praetorian 'keep_external_formulae; echo "keep=${HOMEBREW_NO_CLEANUP_FORMULAE:-}"'
+    [ "${status}" -eq 0 ]
+    [[ "${output}" == *"gmp stays in Homebrew"*"~/.rbenv/versions/3.4.1/bin/ruby (loads libgmp.10.dylib)"* ]] || false
+    [[ "${output}" == *"keep=gmp" ]] || false
 }
 
 @test "keep_external_formulae: installed on request → never autoremoved, not listed" {

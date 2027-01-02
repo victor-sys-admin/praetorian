@@ -1003,6 +1003,95 @@ doctor_run() {
 }
 
 # ----------------------------------------------------------------------------
+# Programs outside Homebrew that load a library of a formula: a Ruby built
+# by a version manager loads <prefix>/opt/gmp/lib/libgmp.10.dylib, and
+# doesn't start once gmp is gone. That path is written in the program
+# file, so the files are searched for it (no otool: it needs the Command
+# Line Tools, and one process per file).
+# ----------------------------------------------------------------------------
+EXTERNAL_LINKS=""         # "formula<TAB>program<TAB>library", one per line
+EXTERNAL_LINKS_READ=false # searched already (once per session)
+
+# external_link_dirs: where such programs are looked for, one directory per
+# line: what version managers, pipx and language tools install in the home
+# directory, and /usr/local, where "make install" puts programs. On an
+# Intel Mac that is Homebrew's prefix too, but its own programs there are
+# links into the Cellar, which the search doesn't follow. Programs anywhere
+# else aren't seen (said by --migrate).
+external_link_dirs() {
+    local d
+    for d in .local .rbenv/versions .rubies .rvm/rubies .rvm/gems .gem .pyenv/versions \
+        .nodenv/versions .nvm/versions .asdf/installs .plenv/versions .phpenv/versions \
+        perl5 .luarocks .opam .cabal/bin .cargo/bin go/bin bin; do
+        [[ ! -d "${HOME}/${d}" ]] || printf '%s\n' "${HOME}/${d}"
+    done
+    for d in "${DOCTOR_ROOT}/usr/local/bin" "${DOCTOR_ROOT}/usr/local/sbin"; do
+        [[ ! -d "${d}" ]] || printf '%s\n' "${d}"
+    done
+    d=$(pipx_home)
+    [[ -z "${d}" ]] || printf '%s\n' "${d}/venvs"
+}
+
+# external_links_scan: fills EXTERNAL_LINKS, once per session. Call it from
+# the main shell first, not from $( ): the result is kept in globals.
+# Only executables and libraries are read: ~/.local can hold gigabytes of
+# something else (podman's virtual machine: 109 s instead of 0.2 s). Only
+# the path of a library counts, not any mention of the prefix: a program
+# that merely knows where OpenSSL's certificates may be doesn't need it.
+external_links_scan() {
+    [[ "${EXTERNAL_LINKS_READ}" != true ]] || return 0
+    EXTERNAL_LINKS_READ=true
+    local prefix d file lib name target re
+    local -a dirs=()
+    prefix=$(doctor_brew_prefix)
+    [[ -n "${prefix}" ]] || return 0
+    while IFS= read -r d; do dirs+=("${d}"); done < <(external_link_dirs)
+    ((${#dirs[@]} > 0)) || return 0
+    # shellcheck disable=SC2001  # a set of characters, each kept: not ${//}
+    re=$(sed 's/[][\\.*^$+?(){}|]/\\&/g' <<<"${prefix}")
+    re+='/(opt|Cellar)/[A-Za-z0-9@+._-]+/[A-Za-z0-9@+._/-]*[.](dylib|framework/)'
+    # -H: a directory that is itself a link is followed, the links inside
+    # aren't (pipx's point to Homebrew's own files). 500 MB at most.
+    EXTERNAL_LINKS=$(
+        find -H "${dirs[@]}" -type f -size -1024000 \
+            \( -perm -100 -o -name '*.dylib' -o -name '*.so' -o -name '*.bundle' -o -name '*.node' \) \
+            -print0 2>/dev/null |
+            LC_ALL=C settings_grep -e "${prefix}/opt/" -e "${prefix}/Cellar/" |
+            while IFS= read -r file; do
+                # A Homebrew installed under one of these directories.
+                [[ "${file}" != "${prefix}/Cellar/"* ]] || continue
+                while IFS= read -r lib; do
+                    name=${lib#"${prefix}"/*/}
+                    name=${name%%/*}
+                    # opt/openssl → openssl@3: an alias, or an old name.
+                    target=$(readlink "${prefix}/opt/${name}" 2>/dev/null || true)
+                    if [[ "${lib}" == "${prefix}/opt/"* && "${target}" == *Cellar/*/* ]]; then
+                        name=${target##*Cellar/}
+                        name=${name%%/*}
+                    fi
+                    lib=${lib%/}
+                    printf '%s\t%s\t%s\n' "${name}" "${file}" "${lib##*/}"
+                done < <(LC_ALL=C grep -aoE "${re}" "${file}" 2>/dev/null || true)
+            done | sort -u
+    ) || true
+    return 0
+}
+
+# external_links_of <formula>: the programs that load one of its
+# libraries, one per line; the first 3, then how many more.
+external_links_of() {
+    external_links_scan
+    awk -F'\t' -v f="$1" -v home="${HOME}/" '
+        $1 == f && !seen[$2]++ {
+            if (++n > 3) next
+            p = $2
+            if (index(p, home) == 1) p = "~/" substr(p, length(home) + 1)
+            print p " (loads " $3 ")"
+        }
+        END { if (n > 3) print (n - 3) " more program(s) that load its libraries" }' <<<"${EXTERNAL_LINKS}"
+}
+
+# ----------------------------------------------------------------------------
 # formula_external_users <formula>: programs outside Homebrew that use the
 # formula, one per line ("pipx environment ansible-core (python3.14 from
 # python@3.14)"). Empty: none found. Used before a formula is uninstalled
@@ -1010,13 +1099,18 @@ doctor_run() {
 #   - python@X.Y: pipx environments whose Python is that formula;
 #   - node, node@*: npm global packages in <prefix>/lib/node_modules
 #     (npm and corepack aside: they come with node), unless the node in
-#     <prefix>/bin isn't Homebrew's (non_brew_node): they are its own.
-# Fast (files only, no brew call but a cached brew --prefix), and never
-# fails its caller: always returns 0.
+#     <prefix>/bin isn't Homebrew's (non_brew_node): they are its own;
+#   - any formula: programs that load one of its libraries
+#     (external_links_scan).
+# Fast (files only, no brew call but a cached brew --prefix; the search is
+# done once, by keep_external_formulae), and never fails its caller:
+# always returns 0.
 # ----------------------------------------------------------------------------
 formula_external_users() {
     local f=${1##*/} prefix home v p
     prefix=$(doctor_brew_prefix)
+    # First: the cases below return as soon as they have nothing to read.
+    external_links_of "${f}"
     case "${f}" in
         python@*)
             home=$(pipx_home)
@@ -1041,22 +1135,33 @@ formula_external_users() {
     return 0
 }
 
-# keep_external_formulae: puts the Homebrew Python and node formulae that
-# a program outside Homebrew uses in HOMEBREW_NO_CLEANUP_FORMULAE, for
-# this session only. brew uninstall, upgrade, autoremove and cleanup all
-# remove the dependencies nothing needs any more, and Homebrew doesn't
-# know about pipx or npm: --migrate pipx took away the Python its
-# environments run on. Homebrew leaves a listed formula, and what it
-# depends on, alone (brew cleanup keeps its old versions too). One
-# installed on request is never autoremoved: not listed. Called before
-# anything changes in Homebrew; always returns 0.
+# keep_external_formulae: puts the Homebrew formulae that a program
+# outside Homebrew uses (formula_external_users) in
+# HOMEBREW_NO_CLEANUP_FORMULAE, for this session only. brew uninstall,
+# upgrade, autoremove and cleanup all remove the dependencies nothing
+# needs any more, and Homebrew doesn't know about pipx, npm or a Ruby
+# built from source: --migrate pipx took away the Python its environments
+# run on. Homebrew leaves a listed formula, and what it depends on, alone
+# (brew cleanup keeps its old versions too). One installed on request is
+# never autoremoved: not listed. Called before anything changes in
+# Homebrew; always returns 0.
 keep_external_formulae() {
     local prefix keg f users on_request="" asked=false
+    local -a names=()
     prefix=$(doctor_brew_prefix)
     [[ -n "${prefix}" ]] || return 0
-    for keg in "${prefix}"/Cellar/python@* "${prefix}/Cellar/node" "${prefix}"/Cellar/node@*; do
-        [[ -d "${keg}" ]] || continue
-        f=${keg##*/}
+    external_links_scan
+    while IFS= read -r f; do names+=("${f}"); done < <(
+        {
+            for keg in "${prefix}"/Cellar/python@* "${prefix}/Cellar/node" "${prefix}"/Cellar/node@*; do
+                printf '%s\n' "${keg##*/}"
+            done
+            cut -f1 <<<"${EXTERNAL_LINKS}"
+        } | sort -u
+    )
+    for f in "${names[@]}"; do
+        # Nothing matched, or a library whose formula is already gone.
+        [[ -n "${f}" && -d "${prefix}/Cellar/${f}" ]] || continue
         users=$(formula_external_users "${f}")
         [[ -n "${users}" ]] || continue
         # No answer: nothing known as installed on request, all kept.

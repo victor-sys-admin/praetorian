@@ -555,6 +555,21 @@ with_brew_gh() {
     [ ! -e "${MIGRATED}" ]
 }
 
+@test "--migrate: a program outside Homebrew loads a library of the formula → blocked, the others go on" {
+    export BREW_PREFIX="${BATS_TEST_TMPDIR}/brew"
+    export BREW_LIST_FILES=$'/usr/local/Cellar/gmp/6.3.0/lib/libgmp.10.dylib\n/usr/local/Cellar/wget/1.25/bin/wget'
+    export PORT_AVAILABLE="gmp wget" PORT_FILES="wget=bin/wget"
+    mkdir -p "${HOME}/.rbenv/versions/3.4.1/bin"
+    printf '\001%s\000' "${BREW_PREFIX}/opt/gmp/lib/libgmp.10.dylib" >"${HOME}/.rbenv/versions/3.4.1/bin/ruby"
+    chmod +x "${HOME}/.rbenv/versions/3.4.1/bin/ruby"
+    run "${PRAETORIAN}" --migrate gmp --migrate wget
+    [ "${status}" -eq 2 ]
+    [[ "${output}" == *"BLOCKED: programs outside Homebrew still use gmp"*"~/.rbenv/versions/3.4.1/bin/ruby (loads libgmp.10.dylib)"* ]] || false
+    [[ "${output}" == *"without Homebrew's gmp"* ]] || false
+    [[ "${output}" == *"No program found outside Homebrew that uses wget"* ]] || false
+    [ "$(grep '^uninstall' "${BREW_CALLS}")" = "uninstall --formula wget" ]
+}
+
 @test "--migrate: the Python of a pipx environment is kept by the uninstall's autoremove" {
     export BREW_PREFIX="${BATS_TEST_TMPDIR}/brew" BREW_KEEP_LOG="${BATS_TEST_TMPDIR}/keep"
     unset PIPX_HOME HOMEBREW_NO_CLEANUP_FORMULAE

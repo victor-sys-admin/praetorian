@@ -1461,16 +1461,16 @@ migrate_show_sources() {
 }
 
 # 12. Programs outside Homebrew that use the formula (pipx environments on
-# a Homebrew python, npm global packages…: formula_external_users, in
-# lib/doctor.sh): brew uses doesn't know them, and the uninstall would
-# break them. Run after the install, so the MacPorts version is there to
-# move them to.
+# a Homebrew python, npm global packages, programs that load one of its
+# libraries: formula_external_users, in lib/doctor.sh): brew uses doesn't
+# know them, and the uninstall would break them. Run after the install, so
+# the MacPorts version is there to move them to.
 migrate_check_external() {
     declare -F formula_external_users >/dev/null || return 0
     local users line py fix
     users=$(formula_external_users "${f}")
     if [[ -z "${users}" ]]; then
-        ok "No program outside Homebrew uses ${f}"
+        ok "No program found outside Homebrew that uses ${f} ${C_DIM}(pipx, npm, and the libraries loaded by programs in ~/.local, /usr/local/bin and version managers' folders)${C_RESET}"
         return 0
     fi
     local -a list=()
@@ -1481,8 +1481,12 @@ migrate_check_external() {
             fix="pipx: pipx reinstall <package> --python ${py}   (or pipx reinstall-all --python ${py})"
             ;;
         node | node@*) fix="npm: reinstall the global packages with MacPorts' npm (${PORT_PREFIX}/bin/npm install -g <package>)" ;;
-        *) fix="Point them at the MacPorts version (${PORT_PREFIX}/…), or reinstall them with it" ;;
+        *) fix="Build or install them again without Homebrew's ${short} (a Ruby or Python of a version manager: install that version again)" ;;
     esac
+    # A python@* or node can have both kinds of users.
+    if [[ "${short}" == python@* || "${short}" == node || "${short}" == node@* ]] && grep -q '(loads ' <<<"${users}"; then
+        fix+="; those that load its libraries: build or install them again"
+    fi
     local impact="${spec_ports//,/ + } installed with MacPorts; ${f} was NOT uninstalled from Homebrew (both installed: harmless)."
     [[ "${DRY_RUN}" != true ]] || impact="Nothing was done (dry-run): a real run would install ${spec_ports//,/ + } and stop here, before the uninstall."
     block "programs outside Homebrew still use ${f}" \
